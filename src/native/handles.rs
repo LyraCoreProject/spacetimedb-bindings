@@ -170,7 +170,7 @@ pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T:
         let number = Key::from(key);
         if a.world.tables[slot].live {
             let table = a.world.store.table::<T>(slot);
-            let row = table.find(index, &number).unwrap().cloned();
+            let row = table.find(index, &number).unwrap();
             if row.is_none() {
                 let count = table.count();
                 note_empty::<T>(a, count);
@@ -196,7 +196,7 @@ pub fn all<T: Table>() -> Rows<T::Row> {
 }
 
 pub fn no_rows<T: Table>() -> Rows<T::Row> {
-    Rows(RowSource::Live(live::Scan::new(), T::copy_row))
+    Rows(RowSource::Live(live::Scan::new(live::Entries::new()), T::copy_row))
 }
 
 pub type Bounds<'a> = Option<(u16, &'a [u8], &'a [u8])>;

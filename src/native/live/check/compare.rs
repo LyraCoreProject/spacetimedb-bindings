@@ -106,9 +106,9 @@ fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
         assert_eq!(expected, actual.map(|r| (*r).clone()).collect::<Vec<_>>());
     }
     for row in expected {
-        assert_eq!(**live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
+        assert_eq!(*live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
         assert_eq!(
-            **live.find(1, &Key::from(&row.alias)).unwrap().unwrap(),
+            *live.find(1, &Key::from(&row.alias)).unwrap().unwrap(),
             row
         );
     }
@@ -193,7 +193,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
     let old = lookup(tx);
     assert_eq!(
         old.as_ref(),
-        live.find(0, &key).unwrap().map(|r| r.as_ref())
+        live.find(0, &key).unwrap().as_deref()
     );
     if matches!(op, 1 | 4 | 7 | 11)
         && let Some(old) = old.clone()
