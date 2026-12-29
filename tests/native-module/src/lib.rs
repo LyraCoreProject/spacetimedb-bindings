@@ -40,7 +40,7 @@ fn schema() -> RawModuleDef {
         .build_table_with_new_type(
             "volatile_alarm",
             [("id", Ty::U64), ("at", ScheduleAt::get_type())],
-            false,
+            true,
         )
         .with_auto_inc_primary_key(0u16)
         .with_index(btree(0u16), "alarm_key", "id")
