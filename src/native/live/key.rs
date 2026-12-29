@@ -44,7 +44,7 @@ impl Key {
         value
     }
 
-    pub(super) fn number(&self) -> Option<u64> {
+    pub fn number(&self) -> Option<u64> {
         match self {
             Self::Scalar(value) => number(value),
             _ => None,

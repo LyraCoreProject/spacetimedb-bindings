@@ -11,6 +11,7 @@ use core::borrow::Borrow;
 use core::convert::Infallible;
 use core::fmt;
 use core::marker::PhantomData;
+use std::rc::Rc;
 pub use spacetimedb_lib::db::raw_def::v9::TableAccess;
 use spacetimedb_lib::{
     AlgebraicValue,
@@ -395,7 +396,7 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     ///
     /// (This keeps track of changes made to the table since the start of this reducer invocation. For example, if rows have been deleted since the start of this reducer invocation, those rows will not be returned by `iter`. Similarly, inserted rows WILL be returned.)
     #[inline]
-    fn iter(&self) -> impl Iterator<Item = Self::Row> {
+    fn iter(&self) -> Rows<Self::Row> {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
             return handles::all::<Self>();
@@ -417,7 +418,7 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
             iter.table_scan_bsatn(table_id)
                 .expect("datastore_table_scan_bsatn() call failed")
         };
-        Rows::Encoded(TableIter::new(iter))
+        Rows(RowSource::Encoded(TableIter::new(iter)))
     }
 
     /// Inserts `row` into the table.
@@ -803,6 +804,20 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
         for<'a> &'a Col::ColType: FilterableValue,
     {
         find::<Tbl, Col>(&self.backend, col_val.borrow())
+    }
+
+    /// [`Self::find`] without a copy. The row of a saved table stays in memory until a write to that
+    /// table, so this is for content that rarely changes.
+    #[inline]
+    pub fn find_shared(&self, col_val: impl Borrow<Col::ColType>) -> Option<Rc<Tbl::Row>>
+    where
+        for<'a> &'a Col::ColType: FilterableValue,
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) {
+            return handles::find_shared::<Tbl>(Col::ORDINAL, col_val.borrow());
+        }
+        self.find(col_val).map(Rc::new)
     }
 
     /// Deletes the row where the value in the unique column matches the supplied `col_val`,
@@ -1203,7 +1218,7 @@ where
 
     let index_id = backend.index_id::<Idx>().expect("index_id_from_name() call failed");
     let iter = point.with_point_arg(|point| datastore_index_scan_point_bsatn(backend, index_id, point));
-    Rows::Encoded(TableIter::new(iter))
+    Rows(RowSource::Encoded(TableIter::new(iter)))
 }
 
 /// A read-only handle to a Hash index.
@@ -1427,7 +1442,7 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
     /// >     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `RangedIndex::<Tbl, IndexType, Idx>::filter`
     /// > ```
     /// <!-- TODO: check if that error is up to date! -->
-    pub fn filter<B, K>(&self, b: B) -> impl Iterator<Item = Tbl::Row> + use<B, K, Tbl, IndexType, Idx>
+    pub fn filter<B, K>(&self, b: B) -> Rows<Tbl::Row>
     where
         B: IndexScanRangeBounds<IndexType, K>,
     {
@@ -1551,7 +1566,7 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
 fn filter<Tbl, Idx, IndexType, B, K>(
     backend: &TableHandleBackend,
     b: B,
-) -> impl Iterator<Item = Tbl::Row> + use<Tbl, Idx, IndexType, B, K>
+) -> Rows<Tbl::Row>
 where
     Tbl: Table,
     Idx: Index,
@@ -1584,7 +1599,7 @@ where
             .unwrap_or_else(|e| panic!("unexpected error from `datastore_index_scan_range_bsatn`: {e}"))
     };
 
-    Rows::Encoded(TableIter::new(iter))
+    Rows(RowSource::Encoded(TableIter::new(iter)))
 }
 
 /// A read-only handle to a B-tree or Direct index.
@@ -2121,7 +2136,10 @@ impl<T: DeserializeOwned> Iterator for TableIter<T> {
     }
 }
 
-pub(crate) enum Rows<R: DeserializeOwned> {
+/// The rows of one scan.
+pub struct Rows<R: DeserializeOwned>(pub(crate) RowSource<R>);
+
+pub(crate) enum RowSource<R: DeserializeOwned> {
     Encoded(TableIter<R>),
     #[cfg(not(target_arch = "wasm32"))]
     Live(crate::native::live::Scan<R>, fn(&R) -> R),
@@ -2129,15 +2147,26 @@ pub(crate) enum Rows<R: DeserializeOwned> {
     Saved(std::vec::IntoIter<R>),
 }
 
+impl<R: DeserializeOwned> Rows<R> {
+    /// The same rows without a copy of those that the Module already holds in memory.
+    pub fn shared(mut self) -> impl Iterator<Item = Rc<R>> {
+        std::iter::from_fn(move || match &mut self.0 {
+            #[cfg(not(target_arch = "wasm32"))]
+            RowSource::Live(rows, _) => rows.next(),
+            _ => self.next().map(Rc::new),
+        })
+    }
+}
+
 impl<R: DeserializeOwned> Iterator for Rows<R> {
     type Item = R;
     fn next(&mut self) -> Option<R> {
-        match self {
-            Self::Encoded(rows) => rows.next(),
+        match &mut self.0 {
+            RowSource::Encoded(rows) => rows.next(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Live(rows, copy) => rows.next().map(|row| copy(&row)),
+            RowSource::Live(rows, copy) => rows.next().map(|row| copy(&row)),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Saved(rows) => rows.next(),
+            RowSource::Saved(rows) => rows.next(),
         }
     }
 }

@@ -4,6 +4,7 @@ use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
 use spacetimedb_lib::db::raw_def::v9::RawIndexAlgorithm;
 use spacetimedb_lib::{AlgebraicType, RawModuleDef};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ptr;
@@ -21,6 +22,8 @@ pub(super) struct Bound {
     pub indexes: Vec<Index>,
     /// Counts the edits of a saved table by this Module, and the end of each call that made one.
     pub edits: u64,
+    /// Owned by `handles::find_shared`.
+    pub held: Option<Box<dyn Any>>,
 }
 
 pub(super) struct World {
@@ -242,6 +245,7 @@ impl Module for World {
                 live: table.live,
                 indexes,
                 edits: 0,
+                held: None,
             });
         }
         if !names.is_empty() || !ids.is_empty() {

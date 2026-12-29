@@ -2,8 +2,10 @@ use super::live::{self, Key};
 use super::world::{Active, Bound, with};
 use super::{Row, Scan, abi};
 use crate::rt::registry::Registry;
-use crate::table::{IndexId, Rows};
+use crate::table::{IndexId, RowSource, Rows};
 use crate::{Errno, IterBuf, Serialize, Table, TableId};
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 fn errno(status: abi::Status) -> Errno {
     match status {
@@ -82,33 +84,80 @@ fn saved<T: Table>(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<T::Row>
         .expect("saved table scan failed")
 }
 
+fn find_saved<T: Table>(a: &Active<'_>, slot: usize, index: usize, key: &impl Serialize) -> Option<T::Row> {
+    let bound = &a.world.tables[slot];
+    let bytes = IterBuf::serialize(key).unwrap();
+    let scan = Scan::Point {
+        index: bound.indexes[index].id,
+        key: &bytes,
+    };
+    // A unique lookup has at most one row. Decode it into the result directly.
+    let mut found = None;
+    a.ctx
+        .visit_rows(bound.id, scan, T::PAGE, |row| {
+            found = Some(decode_saved::<T>(row)?);
+            Ok(())
+        })
+        .expect("saved table lookup failed");
+    found
+}
+
 pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
     with(|a| {
         let slot = T::slot();
-        let bound = &a.world.tables[slot];
-        if bound.live {
-            a.world
-                .store
-                .table::<T>(slot)
-                .find(index, &Key::from(key))
-                .unwrap()
-                .map(|row| T::copy_row(row))
+        if a.world.tables[slot].live {
+            let rows = a.world.store.table::<T>(slot);
+            rows.find(index, &Key::from(key)).unwrap().map(|row| T::copy_row(row))
         } else {
-            let bytes = IterBuf::serialize(key).unwrap();
-            let scan = Scan::Point {
-                index: bound.indexes[index].id,
-                key: &bytes,
-            };
-            // A unique lookup has at most one row. Decode it into the result directly.
-            let mut found = None;
-            a.ctx
-                .visit_rows(bound.id, scan, T::PAGE, |row| {
-                    found = Some(decode_saved::<T>(row)?);
-                    Ok(())
-                })
-                .expect("saved table lookup failed");
-            found
+            find_saved::<T>(a, slot, index, key)
         }
+    })
+}
+
+/// Bounds the memory of one table. A Shard with more hot rows than this reads them again.
+const HELD_ROWS: usize = 16_384;
+
+/// Rows of a saved table that `find_shared` decoded, by index and key. They end with its revision.
+struct Held<R> {
+    revision: u64,
+    rows: FxHashMap<(usize, u64), Option<Rc<R>>>,
+}
+
+pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T::Row>> {
+    with(|a| {
+        let slot = T::slot();
+        let number = Key::from(key);
+        if a.world.tables[slot].live {
+            let rows = a.world.store.table::<T>(slot);
+            return rows.find(index, &number).unwrap().cloned();
+        }
+        let Some(number) = number.number() else {
+            return find_saved::<T>(a, slot, index, key).map(Rc::new);
+        };
+        let revision = a.world.revision::<T>();
+        let mut held = a.world.tables[slot].held.take();
+        let current = held.as_mut().and_then(|h| h.downcast_mut::<Held<T::Row>>());
+        let row = match current.filter(|h| h.revision == revision && h.rows.len() < HELD_ROWS) {
+            Some(held) => {
+                let row = held.rows.entry((index, number));
+                row.or_insert_with(|| find_saved::<T>(a, slot, index, key).map(Rc::new))
+                    .clone()
+            }
+            None => {
+                let row = find_saved::<T>(a, slot, index, key).map(Rc::new);
+                let rows = FxHashMap::from_iter([((index, number), row.clone())]);
+                held = Some(Box::new(Held { revision, rows }));
+                row
+            }
+        };
+        a.world.tables[slot].held = held;
+        #[cfg(debug_assertions)]
+        {
+            let bytes = |row: Option<&T::Row>| row.map(|row| crate::bsatn::to_vec(row).unwrap());
+            let fresh = find_saved::<T>(a, slot, index, key);
+            assert!(bytes(row.as_deref()) == bytes(fresh.as_ref()), "stale row of {}", T::TABLE_NAME);
+        }
+        row
     })
 }
 
@@ -117,9 +166,9 @@ pub fn all<T: Table>() -> Rows<T::Row> {
         let slot = T::slot();
         let bound = &a.world.tables[slot];
         if bound.live {
-            Rows::Live(a.world.store.table::<T>(slot).iter(), T::copy_row)
+            Rows(RowSource::Live(a.world.store.table::<T>(slot).iter(), T::copy_row))
         } else {
-            Rows::Saved(saved::<T>(a, bound, Scan::All).into_iter())
+            Rows(RowSource::Saved(saved::<T>(a, bound, Scan::All).into_iter()))
         }
     })
 }
@@ -147,9 +196,9 @@ pub fn scan<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> Rows<T::Row> {
         let scan = request(index.id, key, range);
         if bound.live {
             let query = index.query(scan).expect("invalid index key");
-            Rows::Live(a.world.store.table::<T>(slot).scan(n, query).unwrap(), T::copy_row)
+            Rows(RowSource::Live(a.world.store.table::<T>(slot).scan(n, query).unwrap(), T::copy_row))
         } else {
-            Rows::Saved(saved::<T>(a, bound, scan).into_iter())
+            Rows(RowSource::Saved(saved::<T>(a, bound, scan).into_iter()))
         }
     })
 }
