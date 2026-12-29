@@ -232,7 +232,14 @@ pub fn remove<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
         let scan = request(index.id, key, range);
         if bound.live {
             let query = index.query(scan).expect("invalid index key");
-            a.world.store.table_mut::<T>(slot).delete_scan(n, query).unwrap()
+            let table = a.world.store.table::<T>(slot);
+            let rows = table.scan(n, query).unwrap();
+            if rows.len() == 0 {
+                let count = table.count();
+                note_empty::<T>(a, count);
+                return 0;
+            }
+            a.world.store.table_mut::<T>(slot).delete_found(&rows)
         } else {
             if held::any::<T>(a) {
                 let rows = saved::<T>(a, bound, request(index.id, key, range));
@@ -257,7 +264,20 @@ pub fn delete<T: Table>(row: &T::Row) -> bool {
     })
 }
 
-pub fn write<T: Table>(mut row: T::Row, index: Option<usize>) -> Result<T::Row, Errno> {
+pub fn write<T: Table>(row: T::Row, index: Option<usize>) -> Result<T::Row, Errno> {
+    write_as::<T, _>(row, index, |stored| T::copy_row(&stored), |row| row)
+}
+
+pub fn write_shared<T: Table>(row: T::Row, index: Option<usize>) -> Result<Rc<T::Row>, Errno> {
+    write_as::<T, _>(row, index, |stored| stored, Rc::new)
+}
+
+fn write_as<T: Table, R>(
+    mut row: T::Row,
+    index: Option<usize>,
+    live: impl FnOnce(Rc<T::Row>) -> R,
+    saved: impl FnOnce(T::Row) -> R,
+) -> Result<R, Errno> {
     with(|a| {
         let slot = T::slot();
         let bound = &a.world.tables[slot];
@@ -268,7 +288,7 @@ pub fn write<T: Table>(mut row: T::Row, index: Option<usize>) -> Result<T::Row, 
                 Some(n) => relation.update(n, row, &mut next)?,
                 None => relation.insert(row, &mut next)?,
             };
-            Ok(T::copy_row(&stored))
+            Ok(live(stored))
         } else {
             let (kind, scan) = match index {
                 Some(n) => (
@@ -290,7 +310,7 @@ pub fn write<T: Table>(mut row: T::Row, index: Option<usize>) -> Result<T::Row, 
             let (_, generated) = a.edit(slot, kind, scan, &bytes).map_err(errno)?;
             T::integrate_generated_columns(&mut row, &generated);
             held::changed::<T>(a, [&row]);
-            Ok(row)
+            Ok(saved(row))
         }
     })
 }

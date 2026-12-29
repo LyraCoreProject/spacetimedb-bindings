@@ -443,6 +443,17 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
         self.try_insert(row).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// [`Self::insert`] without a copy of a row that stays in memory.
+    #[track_caller]
+    fn insert_shared(&self, row: Self::Row) -> Rc<Self::Row> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return handles::write_shared::<Self>(row, None)
+                .unwrap_or_else(|e| panic!("{}", insertion_error::<Self>(e)));
+        }
+        Rc::new(self.insert(row))
+    }
+
     /// The error type for this table for unique constraint violations. Will either be
     /// [`UniqueConstraintViolation`] if the table has any unique constraints, or [`Infallible`]
     /// otherwise.

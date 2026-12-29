@@ -232,10 +232,15 @@ impl<T: Table> Relation<T> {
 
     pub fn delete_scan(&mut self, index: usize, query: Query) -> Result<u64, Errno> {
         let rows = self.scan(index, query)?;
+        Ok(self.delete_found(&rows))
+    }
+
+    /// Deletes what a scan found, before any other write.
+    pub fn delete_found(&mut self, rows: &Scan<T::Row>) -> u64 {
         for &(slot, _) in rows.entries() {
             self.remove(slot);
         }
-        Ok(rows.len() as u64)
+        rows.len() as u64
     }
 
     pub fn clear(&mut self) -> u64 {
