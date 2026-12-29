@@ -62,3 +62,13 @@ the next engine i128 little-endian for a live column. Gaps survive rollback.
    discard all staged output and report failure. Fence on panic, uncertain commit
    or failed finish/undo. Reopen before serving again. Close only an idle or
    fenced world on its writer.
+
+## Development reload
+
+The optional C export `lyracore_import_v1(Handle, u32, Bytes, Slice<usize>) -> Status`
+imports one live table into a fresh world. It takes the candidate's table ID,
+concatenated BSATN rows and their cumulative end offsets in the previous scan order.
+The Host appends any column defaults before import. Rebuild indexes, preserve row
+order and skip sequences, undo, events, deltas and scheduling. No saved rows cross
+this interface. Discard the candidate on failure. The normal `Rules` layout and
+entry points stay unchanged.

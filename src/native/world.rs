@@ -262,6 +262,11 @@ impl Module for World {
         self.store.undo();
     }
 
+    fn import<'a>(&mut self, id: Table, mut rows: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
+        let slot = self.live(id.0)?;
+        rows.try_for_each(|row| self.store.import(slot, row).map_err(status))
+    }
+
     fn count(&self, id: Table) -> Result<u64, abi::Status> {
         self.store.count(self.live(id.0)?).map_err(status)
     }

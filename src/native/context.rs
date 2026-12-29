@@ -49,6 +49,9 @@ pub trait Module: Sized + 'static {
     ) -> Result<(), abi::Status>;
     fn edit(&mut self, kind: u32, scan: &abi::Scan, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status>;
     fn count(&self, table: Table) -> Result<u64, abi::Status>;
+    fn import<'a>(&mut self, _: Table, _: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
+        Err(abi::FAILURE)
+    }
 }
 
 pub const fn rules<M: Module>() -> abi::Rules {
@@ -74,13 +77,52 @@ unsafe extern "C" fn describe<M: Module>(sink: abi::Sink) -> abi::Status {
     })
 }
 
+type Import = unsafe fn(abi::Handle, Table, &[u8], &[usize]) -> Result<(), abi::Status>;
+
+// The optional entry point reads only the first field before dispatching to the concrete Module.
+#[repr(C)]
+struct Instance<M> {
+    import: Import,
+    module: M,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lyracore_import_v1(
+    world: abi::Handle,
+    table: u32,
+    bytes: abi::Bytes,
+    ends: abi::Slice<usize>,
+) -> abi::Status {
+    catch(|| {
+        let import = unsafe { *world.cast::<Import>() };
+        unsafe { import(world, Table(table), bytes.get(), ends.get()) }
+            .err()
+            .unwrap_or(abi::OK)
+    })
+}
+
+unsafe fn import<M: Module>(world: abi::Handle, table: Table, bytes: &[u8], ends: &[usize]) -> Result<(), abi::Status> {
+    let module = unsafe { &mut (*world.cast::<Instance<M>>()).module };
+    let mut start = 0;
+    let rows = ends.iter().map(|&end| {
+        let row = &bytes[start..end];
+        start = end;
+        row
+    });
+    module.import(table, rows)
+}
+
 unsafe extern "C" fn open<M: Module>(args: *const abi::Open, out: *mut abi::Handle) -> abi::Status {
     catch(|| {
         let open = unsafe { &*args };
         let world = unsafe { M::open(open.identity, open.tables.get(), open.indexes.get()) };
         match world {
             Ok(world) => {
-                unsafe { out.write(Box::into_raw(Box::new(world)).cast()) };
+                let instance = Instance {
+                    import: import::<M>,
+                    module: world,
+                };
+                unsafe { out.write(Box::into_raw(Box::new(instance)).cast()) };
                 abi::OK
             }
             Err(status) => status,
@@ -96,7 +138,7 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
             connection: call.connection,
             claims: unsafe { call.claims.get() },
         };
-        let world = unsafe { &mut *world.cast::<M>() };
+        let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
         match world.call(&mut ctx, call.reducer, unsafe { call.args.get() }) {
             Ok(None) => abi::OK,
             Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
@@ -111,7 +153,7 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
 
 unsafe extern "C" fn prepare<M: Module>(world: abi::Handle, sink: abi::Changes) -> abi::Status {
     catch(|| {
-        let world = unsafe { &mut *world.cast::<M>() };
+        let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
         world
             .prepare(&mut |table, kind, row| check(unsafe { (sink.emit)(sink.ctx, table.0, kind, row.into()) }))
             .err()
@@ -121,28 +163,28 @@ unsafe extern "C" fn prepare<M: Module>(world: abi::Handle, sink: abi::Changes) 
 
 unsafe extern "C" fn finish<M: Module>(world: abi::Handle) -> abi::Status {
     catch(|| {
-        unsafe { &mut *world.cast::<M>() }.finish();
+        unsafe { &mut (*world.cast::<Instance<M>>()).module }.finish();
         abi::OK
     })
 }
 
 unsafe extern "C" fn undo<M: Module>(world: abi::Handle) -> abi::Status {
     catch(|| {
-        unsafe { &mut *world.cast::<M>() }.undo();
+        unsafe { &mut (*world.cast::<Instance<M>>()).module }.undo();
         abi::OK
     })
 }
 
 unsafe extern "C" fn close<M: Module>(world: abi::Handle) -> abi::Status {
     catch(|| {
-        drop(unsafe { Box::from_raw(world.cast::<M>()) });
+        drop(unsafe { Box::from_raw(world.cast::<Instance<M>>()) });
         abi::OK
     })
 }
 
 unsafe extern "C" fn scan<M: Module>(world: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> abi::Status {
     catch(|| {
-        let world = unsafe { &*world.cast::<M>() };
+        let world = unsafe { &(*world.cast::<Instance<M>>()).module };
         world
             .scan(&scan, &mut |row| {
                 check(unsafe { (rows.row)(rows.ctx, row.into(), [].as_slice().into()) })
@@ -159,7 +201,7 @@ unsafe extern "C" fn edit<M: Module>(
     count: *mut u64,
 ) -> abi::Status {
     catch(|| {
-        let world = unsafe { &mut *world.cast::<M>() };
+        let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
         match world.edit(edit.kind, &edit.scan, unsafe { edit.row.get() }) {
             Ok((n, generated)) => {
                 unsafe { count.write(n) };
@@ -175,11 +217,13 @@ unsafe extern "C" fn edit<M: Module>(
 }
 
 unsafe extern "C" fn count<M: Module>(world: abi::Handle, table: u32, count: *mut u64) -> abi::Status {
-    catch(|| match unsafe { &*world.cast::<M>() }.count(Table(table)) {
-        Ok(n) => {
-            unsafe { count.write(n) };
-            abi::OK
-        }
-        Err(status) => status,
-    })
+    catch(
+        || match unsafe { &(*world.cast::<Instance<M>>()).module }.count(Table(table)) {
+            Ok(n) => {
+                unsafe { count.write(n) };
+                abi::OK
+            }
+            Err(status) => status,
+        },
+    )
 }
