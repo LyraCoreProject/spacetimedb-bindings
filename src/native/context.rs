@@ -52,6 +52,8 @@ pub trait Module: Sized + 'static {
     fn import<'a>(&mut self, _: Table, _: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
         Err(abi::FAILURE)
     }
+    /// The Host itself wrote to this saved table since the last call.
+    fn outside_write(&mut self, _: Table) {}
 }
 
 pub const fn rules<M: Module>() -> abi::Rules {
@@ -77,12 +79,17 @@ unsafe extern "C" fn describe<M: Module>(sink: abi::Sink) -> abi::Status {
     })
 }
 
-type Import = unsafe fn(abi::Handle, Table, &[u8], &[usize]) -> Result<(), abi::Status>;
+// The optional entry points read only these fields before dispatching to the concrete Module.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entries {
+    import: unsafe fn(abi::Handle, Table, &[u8], &[usize]) -> Result<(), abi::Status>,
+    outside_write: unsafe fn(abi::Handle, Table),
+}
 
-// The optional entry point reads only the first field before dispatching to the concrete Module.
 #[repr(C)]
 struct Instance<M> {
-    import: Import,
+    entries: Entries,
     module: M,
 }
 
@@ -94,11 +101,24 @@ unsafe extern "C" fn lyracore_import_v1(
     ends: abi::Slice<usize>,
 ) -> abi::Status {
     catch(|| {
-        let import = unsafe { *world.cast::<Import>() };
-        unsafe { import(world, Table(table), bytes.get(), ends.get()) }
+        let entries = unsafe { *world.cast::<Entries>() };
+        unsafe { (entries.import)(world, Table(table), bytes.get(), ends.get()) }
             .err()
             .unwrap_or(abi::OK)
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lyracore_outside_write_v1(world: abi::Handle, table: u32) -> abi::Status {
+    catch(|| {
+        let entries = unsafe { *world.cast::<Entries>() };
+        unsafe { (entries.outside_write)(world, Table(table)) };
+        abi::OK
+    })
+}
+
+unsafe fn outside_write<M: Module>(world: abi::Handle, table: Table) {
+    unsafe { &mut (*world.cast::<Instance<M>>()).module }.outside_write(table);
 }
 
 unsafe fn import<M: Module>(world: abi::Handle, table: Table, bytes: &[u8], ends: &[usize]) -> Result<(), abi::Status> {
@@ -119,7 +139,10 @@ unsafe extern "C" fn open<M: Module>(args: *const abi::Open, out: *mut abi::Hand
         match world {
             Ok(world) => {
                 let instance = Instance {
-                    import: import::<M>,
+                    entries: Entries {
+                        import: import::<M>,
+                        outside_write: outside_write::<M>,
+                    },
                     module: world,
                 };
                 unsafe { out.write(Box::into_raw(Box::new(instance)).cast()) };

@@ -21,7 +21,8 @@ pub(super) struct Bound {
     pub id: Table,
     pub live: bool,
     pub indexes: Vec<Index>,
-    /// Counts the edits of a saved table by this Module, and the end of each call that made one.
+    /// Counts the edits of a saved table by this Module, the end of each call that made one, and the
+    /// writes that the Host names.
     pub edits: u64,
     pub held: Option<Box<dyn Held>>,
     /// What [`crate::Table::on_change`] asked for on a saved table.
@@ -49,7 +50,7 @@ thread_local! {
     static OUTSIDE_WRITES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Moves every table revision. For a write that this Module did not make.
+/// Moves every table revision. For a write that this Module did not make and that nobody names.
 pub fn outside_write() {
     OUTSIDE_WRITES.set(OUTSIDE_WRITES.get() + 1);
 }
@@ -352,6 +353,18 @@ impl Module for World {
     fn undo(&mut self) {
         self.store.undo();
         self.end_edits();
+    }
+
+    fn outside_write(&mut self, id: Table) {
+        let Some(&slot) = self.slots.get(&id.0) else {
+            return;
+        };
+        self.store.empty[slot] = false;
+        let bound = &mut self.tables[slot];
+        bound.edited();
+        if let Some(held) = &mut bound.held {
+            held.clear(false);
+        }
     }
 
     fn import<'a>(&mut self, id: Table, mut rows: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
