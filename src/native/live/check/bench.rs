@@ -90,7 +90,7 @@ mod backend {
         pub fn new() -> Self {
             let mut store = Store::default();
             store.mount::<Rows>(0);
-            let rows = store.table_mut::<Rows>(0);
+            let mut rows = store.table_mut::<Rows>(0);
             for i in 0..ROWS {
                 rows.insert(row(i, i), &mut explicit).unwrap();
             }

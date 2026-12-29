@@ -181,7 +181,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
         assert_eq!(engine.as_ref(), native.as_deref());
         return;
     }
-    let live = store.table_mut::<Rows>(0);
+    let mut live = store.table_mut::<Rows>(0);
     let key = Key::from(&row.guid);
     let lookup = |tx: &MutTxId| {
         tx.index_scan_point(ids.guid, &row.guid.to_le_bytes())

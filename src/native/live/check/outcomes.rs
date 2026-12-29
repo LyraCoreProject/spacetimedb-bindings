@@ -41,7 +41,7 @@ pub fn sequence(db: &Locking, sequence: SequenceId) {
         let _ = db.rollback_mut_tx(tx);
     }
     let fail = &mut |_| Err(Errno::AUTO_INC_OVERFLOW);
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     assert_eq!(
         table.insert(row(0), fail).unwrap_err(),
         Errno::AUTO_INC_OVERFLOW
@@ -65,7 +65,7 @@ pub fn snapshots() {
     }
     store.finish();
     let before = snapshot(&store);
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     let query = Query::Point(Key::from(&1u8));
     let mut old = table.scan(3, query.clone()).unwrap();
     let mut all = table.iter();
@@ -83,7 +83,7 @@ pub fn snapshots() {
     assert_eq!(before, snapshot(&store));
 
     // A deletion shifts every later posting. Exercise both replacement and undo.
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     table.delete(&row(1));
     table
         .update(
@@ -108,7 +108,7 @@ pub fn snapshots() {
     assert_eq!(before, snapshot(&store));
 
     // Undo must vacate both new keys before either original key is restored.
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     for (guid, alias) in [(1, 21), (2, 1), (1, 2)] {
         table
             .update(0, Row { alias, ..row(guid) }, &mut explicit)
@@ -135,7 +135,7 @@ pub fn snapshots() {
             .map(|r| r.guid)
             .eq((1..=20).filter(|&i| i != 2))
     );
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     assert_eq!(table.distinct(2).unwrap(), 1);
     assert_eq!(table.delete_scan(3, query).unwrap(), 20);
     store.undo();
@@ -178,7 +178,7 @@ pub fn snapshots() {
 
 pub fn bounds() {
     let mut store = world();
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     for (i, cell) in [i32::MIN, -1, 0, i32::MAX].into_iter().enumerate() {
         for area in 0..3 {
             let guid = 1 + 3 * i as u64 + area as u64;
@@ -219,7 +219,7 @@ pub fn bsatn_edits() {
         .edit(0, Mutation::Insert(&original), &mut explicit)
         .unwrap();
     store.finish();
-    let table = store.table_mut::<Rows>(0);
+    let mut table = store.table_mut::<Rows>(0);
     table
         .update(1, Row { guid: 2, ..row(1) }, &mut explicit)
         .unwrap();

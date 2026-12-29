@@ -1,12 +1,12 @@
 use super::index::{Entries, Index, Layer, Slot};
 use super::order::{EMPTY, Order};
-use super::row::{AnyRow, typed, typed_ref};
-use super::{Change, Key, Query, Scan};
+use super::row::{AnyRow, Kind};
+use super::{Change, Key, Query};
+use crate::Errno;
 use crate::table::IndexAlgo;
-use crate::{Errno, Serialize, Table, bsatn};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::rc::Rc;
+use std::any::Any;
 
 const CLEAN: usize = usize::MAX;
 
@@ -23,7 +23,9 @@ struct Edit {
     keys_unchanged: bool,
 }
 
-pub struct Relation<T: Table> {
+/// The rows of one table. [`super::Typed`] gives them back their type.
+pub struct Relation {
+    pub(super) kind: &'static Kind,
     pub(super) touched: bool,
     indexes: Vec<Index>,
     identity: Option<usize>,
@@ -35,28 +37,27 @@ pub struct Relation<T: Table> {
     removed: FxHashMap<Key, Slot>,
     count: u64,
     revision: u64,
-    watch: Option<fn(Option<&T::Row>)>,
+    watch: Option<Box<dyn Fn(&dyn Any)>>,
 }
 
-fn bytes(row: &impl Serialize) -> Vec<u8> {
-    bsatn::to_vec(row).expect("table rows are BSATN encodable")
-}
-
-impl<T: Table> Relation<T> {
-    pub(super) fn new() -> Self {
-        let indexes: Vec<_> = T::INDEXES
+impl Relation {
+    pub(super) fn new(kind: &'static Kind) -> Self {
+        let indexes: Vec<_> = kind
+            .indexes
             .iter()
-            .map(|&desc| Index::new(desc, T::UNIQUE_COLUMNS))
+            .map(|&desc| Index::new(desc, kind.unique))
             .collect();
-        let identity = T::PRIMARY_KEY
+        let identity = kind
+            .primary_key
             .and_then(|pk| {
-                T::INDEXES.iter().position(|d| match d.algo {
+                kind.indexes.iter().position(|d| match d.algo {
                     IndexAlgo::Direct { column } => column == pk,
                     IndexAlgo::Hash { columns } | IndexAlgo::BTree { columns } => columns == [pk],
                 })
             })
             .or_else(|| indexes.iter().position(|i| i.unique));
         Self {
+            kind,
             touched: false,
             indexes,
             identity,
@@ -86,19 +87,15 @@ impl<T: Table> Relation<T> {
     }
 
     /// `changed` gets each row before and after a write, and again when the write is undone.
-    pub(super) fn watch(&mut self, changed: fn(Option<&T::Row>)) {
+    pub(super) fn watch(&mut self, changed: Box<dyn Fn(&dyn Any)>) {
         self.watch = Some(changed);
     }
 
     #[inline]
     fn tell(&self, value: Option<&AnyRow>) {
-        if let (Some(changed), Some(value)) = (self.watch, value) {
-            changed(Some(typed_ref(value)));
+        if let (Some(changed), Some(value)) = (&self.watch, value) {
+            changed(&**value);
         }
-    }
-
-    fn key(value: &AnyRow, index: usize) -> Key {
-        T::key(typed_ref(value), index)
     }
 
     fn index(&self, index: usize) -> Result<&Index, Errno> {
@@ -115,16 +112,11 @@ impl<T: Table> Relation<T> {
     }
 
     #[inline]
-    pub fn find(&self, index: usize, key: &Key) -> Result<Option<Rc<T::Row>>, Errno> {
-        let found = self.unique(index)?.find(key);
-        Ok(found.map(|entry| typed(entry.1.clone())))
+    pub(super) fn find(&self, index: usize, key: &Key) -> Result<Option<&AnyRow>, Errno> {
+        Ok(self.unique(index)?.find(key).map(|entry| &entry.1))
     }
 
-    pub fn scan(&self, index: usize, query: Query) -> Result<Scan<T::Row>, Errno> {
-        self.entries(index, query).map(Scan::new)
-    }
-
-    fn entries(&self, index: usize, query: Query) -> Result<Entries, Errno> {
+    pub(super) fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
         let visible = |slot: Slot| self.rows[slot].value.is_some() && !self.inserted(slot);
         let rows = self.index(index)?.scan(query, &visible)?;
         // Locking chains the insert table before the committed index.
@@ -135,13 +127,13 @@ impl<T: Table> Relation<T> {
         })
     }
 
-    pub fn iter(&self) -> Scan<T::Row> {
+    pub(super) fn iter(&self) -> Entries {
         let mut rows = Entries::new();
         // Full scans visit unchanged committed rows, then the insert table.
         for slot in self.visible() {
             rows.single((slot, self.rows[slot].value.as_ref().unwrap().clone()));
         }
-        Scan::new(rows)
+        rows
     }
 
     fn visible(&self) -> impl Iterator<Item = Slot> + '_ {
@@ -156,27 +148,27 @@ impl<T: Table> Relation<T> {
         edit != CLEAN && self.edits[edit].pending != EMPTY
     }
 
-    pub(super) fn values(&self) -> impl Iterator<Item = &T::Row> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &AnyRow> {
         self.visible()
-            .map(|slot| typed_ref(self.rows[slot].value.as_ref().unwrap()))
+            .map(|slot| self.rows[slot].value.as_ref().unwrap())
     }
 
-    fn identity_key(&self, row: &T::Row) -> Key {
+    fn identity_key(&self, row: &dyn Any) -> Key {
         match self.identity {
-            Some(i) => T::key(row, i),
-            None => Key::Scalar(crate::AlgebraicValue::Bytes(bytes(row).into())),
+            Some(i) => (self.kind.key)(row, i),
+            None => Key::Scalar(crate::AlgebraicValue::Bytes(self.kind.bytes(row).into())),
         }
     }
 
-    fn exact(&self, row: &T::Row) -> Option<Slot> {
+    fn exact(&self, row: &dyn Any) -> Option<Slot> {
         if let Some(i) = self.identity {
-            let (slot, found) = self.indexes[i].find(&T::key(row, i))?;
-            return T::same_row(typed_ref(found), row).then_some(*slot);
+            let (slot, found) = self.indexes[i].find(&(self.kind.key)(row, i))?;
+            return (self.kind.same)(&**found, row).then_some(*slot);
         }
-        let target = bytes(row);
+        let target = self.kind.bytes(row);
         self.rows
             .iter()
-            .position(|r| (r.value.as_ref()).is_some_and(|v| bytes(typed_ref::<T::Row>(v)) == target))
+            .position(|r| (r.value.as_ref()).is_some_and(|v| self.kind.bytes(&**v) == target))
     }
 
     fn record(&mut self, slot: Slot) {
@@ -208,7 +200,7 @@ impl<T: Table> Relation<T> {
     fn unlink(&mut self, slot: Slot, layer: Layer) {
         let row = self.rows[slot].value.take().unwrap();
         for (i, index) in self.indexes.iter_mut().enumerate() {
-            index.remove(&Self::key(&row, i), slot, layer);
+            index.remove(&(self.kind.key)(&*row, i), slot, layer);
         }
         self.count -= 1;
     }
@@ -233,12 +225,12 @@ impl<T: Table> Relation<T> {
         }
         if let Some(before) = &edit.before {
             let before = before.clone();
-            self.removed.insert(self.identity_key(typed_ref(&before)), slot);
+            self.removed.insert(self.identity_key(&*before), slot);
         }
         self.unlink(slot, layer);
     }
 
-    pub fn delete(&mut self, row: &T::Row) -> bool {
+    pub(super) fn delete(&mut self, row: &dyn Any) -> bool {
         let Some(slot) = self.exact(row) else {
             return false;
         };
@@ -260,8 +252,8 @@ impl<T: Table> Relation<T> {
     }
 
     /// Deletes what a scan found, before any other write.
-    pub fn delete_found(&mut self, rows: &Scan<T::Row>) -> u64 {
-        for &(slot, _) in rows.entries.entries() {
+    pub(super) fn delete_found(&mut self, rows: &Entries) -> u64 {
+        for &(slot, _) in rows.entries() {
             self.remove(slot);
         }
         rows.len() as u64
@@ -270,7 +262,7 @@ impl<T: Table> Relation<T> {
     pub fn clear(&mut self) -> u64 {
         // Locking counts all committed rows, including those already marked deleted.
         let mut count = self.count;
-        self.changes(|kind, _| count += u64::from(kind == Change::Removed));
+        self.changes(&mut |kind, _| count += u64::from(kind == Change::Removed));
         // Clearing the insert table frees rows in scan order. A later insert
         // reuses the last freed position, even in the same transaction.
         let slots = self.visible().collect::<Vec<_>>();
@@ -280,35 +272,14 @@ impl<T: Table> Relation<T> {
         count
     }
 
-    pub fn insert(
-        &mut self,
-        mut row: T::Row,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<Rc<T::Row>, Errno> {
-        T::generate(&mut row, next)?;
+    pub(super) fn upsert(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
+        self.delete_unique(index, &(self.kind.key)(&*row, index))?;
         self.write(row, None)
     }
 
-    pub fn upsert(
-        &mut self,
-        index: usize,
-        row: T::Row,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<Rc<T::Row>, Errno> {
-        self.unique(index)?;
-        self.delete_unique(index, &T::key(&row, index))?;
-        self.insert(row, next)
-    }
-
-    pub fn update(
-        &mut self,
-        index: usize,
-        mut row: T::Row,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<Rc<T::Row>, Errno> {
-        T::generate(&mut row, next)?;
+    pub(super) fn update(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
         let unique = self.unique(index)?;
-        let key = T::key(&row, index);
+        let key = (self.kind.key)(&*row, index);
         if let Some(&(slot, _)) = unique.find(&key) {
             return self.write(row, Some((slot, index)));
         }
@@ -316,7 +287,7 @@ impl<T: Table> Relation<T> {
         for (i, other) in self.indexes.iter().enumerate() {
             if i != index
                 && other.unique
-                && let Some(&(slot, _)) = other.find(&T::key(&row, i))
+                && let Some(&(slot, _)) = other.find(&(self.kind.key)(&*row, i))
                 && !self.inserted(slot)
             {
                 return Err(Errno::UNIQUE_ALREADY_EXISTS);
@@ -327,21 +298,22 @@ impl<T: Table> Relation<T> {
 
     pub(super) fn write(
         &mut self,
-        row: T::Row,
+        row: AnyRow,
         previous: Option<(Slot, usize)>,
-    ) -> Result<Rc<T::Row>, Errno> {
+    ) -> Result<AnyRow, Errno> {
+        let kind = self.kind;
         let (mut old, matched) = previous.unzip();
         let mut keys = SmallVec::<[Key; 4]>::new();
         let mut pending_conflict = false;
         for (i, index) in self.indexes.iter().enumerate() {
-            let key = T::key(&row, i);
+            let key = (kind.key)(&*row, i);
             if index.unique
                 && matched != Some(i)
                 && let Some((slot, found)) = index.find(&key)
                 && Some(*slot) != old
             {
-                if old.is_none() && T::same_row(typed_ref(found), &row) {
-                    return Ok(typed(found.clone()));
+                if old.is_none() && (kind.same)(&**found, &*row) {
+                    return Ok(found.clone());
                 }
                 if !self.inserted(*slot) || old.is_none() {
                     return Err(Errno::UNIQUE_ALREADY_EXISTS);
@@ -363,22 +335,22 @@ impl<T: Table> Relation<T> {
                     .enumerate()
                     .filter(|(_, i)| !i.unique)
                 {
-                    index.replace(Self::key(value, i), slot, value, layer, layer);
+                    index.replace((kind.key)(&**value, i), slot, value, layer, layer);
                 }
             }
             return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
         if self.identity.is_none()
-            && let Some(slot) = self.exact(&row)
+            && let Some(slot) = self.exact(&*row)
         {
-            return Ok(typed(self.rows[slot].value.clone().unwrap()));
+            return Ok(self.rows[slot].value.clone().unwrap());
         }
 
         // An edit via a secondary unique index can change the primary key.
         if let Some(slot) = old
             && matched != self.identity
             && let Some(i) = self.identity
-            && keys[i] != Self::key(self.rows[slot].value.as_ref().unwrap(), i)
+            && keys[i] != (kind.key)(&**self.rows[slot].value.as_ref().unwrap(), i)
         {
             self.remove(slot);
             old = None;
@@ -388,7 +360,7 @@ impl<T: Table> Relation<T> {
                 if self.removed.is_empty() {
                     return None;
                 }
-                self.removed.remove(&self.identity_key(&row))
+                self.removed.remove(&self.identity_key(&*row))
             })
             .or_else(|| self.free.pop())
             .unwrap_or_else(|| {
@@ -399,11 +371,9 @@ impl<T: Table> Relation<T> {
                 });
                 self.rows.len() - 1
             });
-        let row = Rc::new(row);
-        let value: AnyRow = row.clone();
         let layer = self.layer(slot);
         self.record(slot);
-        self.tell(Some(&value));
+        self.tell(Some(&row));
         let edit = &mut self.edits[self.rows[slot].edit];
         // Locking writes the replacement before freeing the previous insert.
         let pos = self.inserts.insert(slot);
@@ -413,7 +383,7 @@ impl<T: Table> Relation<T> {
         edit.pending = if edit
             .before
             .as_ref()
-            .is_some_and(|before| T::same_row(typed_ref(before), &row))
+            .is_some_and(|before| (kind.same)(&**before, &*row))
         {
             self.inserts.delete(pos);
             EMPTY
@@ -425,18 +395,18 @@ impl<T: Table> Relation<T> {
             let entry = &mut self.rows[slot];
             let previous = entry.value.as_ref().unwrap();
             for (i, (index, key)) in self.indexes.iter_mut().zip(keys).enumerate() {
-                let prior = Self::key(previous, i);
+                let prior = (kind.key)(&**previous, i);
                 if prior == key {
-                    index.replace(key, slot, &value, layer, new);
+                    index.replace(key, slot, &row, layer, new);
                 } else {
                     self.edits[entry.edit].keys_unchanged = false;
                     index.remove(&prior, slot, layer);
-                    index.insert(key, slot, &value, new);
+                    index.insert(key, slot, &row, new);
                 }
             }
-            self.rows[slot].value = Some(value);
+            self.rows[slot].value = Some(row.clone());
         } else {
-            self.link(slot, value, keys.into_iter(), new);
+            self.link(slot, row.clone(), keys.into_iter(), new);
         }
         Ok(row)
     }
@@ -449,28 +419,28 @@ impl<T: Table> Relation<T> {
         })
     }
 
-    pub fn changes(&self, mut send: impl FnMut(Change, &T::Row)) {
+    pub(super) fn changes(&self, send: &mut dyn FnMut(Change, &AnyRow)) {
         let mut deleted: SmallVec<[usize; 8]> = Self::deleted(&self.rows, &self.edits).collect();
         deleted.sort_unstable();
         for pos in deleted {
             let row = &self.rows[self.committed.at(pos)];
             send(
                 Change::Removed,
-                typed_ref(self.edits[row.edit].before.as_ref().unwrap()),
+                self.edits[row.edit].before.as_ref().unwrap(),
             );
         }
-        let change = if T::IS_EVENT {
+        let change = if self.kind.event {
             Change::Event
         } else {
             Change::Added
         };
         for slot in self.inserts.rows() {
-            send(change, typed_ref(self.rows[slot].value.as_ref().unwrap()));
+            send(change, self.rows[slot].value.as_ref().unwrap());
         }
     }
 
     pub(super) fn finish(&mut self, commit: bool) {
-        if T::IS_EVENT {
+        if self.kind.event {
             for index in &mut self.indexes {
                 index.clear();
             }
@@ -505,11 +475,12 @@ impl<T: Table> Relation<T> {
                 if !commit && let Some(row) = before {
                     if self.rows[slot].value.is_some() {
                         for (i, index) in self.indexes.iter_mut().enumerate() {
-                            index.replace(Self::key(&row, i), slot, &row, Layer::Undo, Layer::Undo);
+                            index.replace((self.kind.key)(&*row, i), slot, &row, Layer::Undo, Layer::Undo);
                         }
                         self.rows[slot].value = Some(row);
                     } else {
-                        let keys = (0..self.indexes.len()).map(|i| Self::key(&row, i));
+                        let kind = self.kind;
+                        let keys = (0..self.indexes.len()).map(|i| (kind.key)(&*row, i));
                         self.link(slot, row.clone(), keys, Layer::Undo);
                     }
                 }

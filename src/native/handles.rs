@@ -299,7 +299,7 @@ fn write_as<T: Table, R>(
         let bound = &a.world.tables[slot];
         if bound.live {
             let mut next = |col| a.ctx.next(bound.id, col).map_err(errno);
-            let relation = a.world.store.table_mut::<T>(slot);
+            let mut relation = a.world.store.table_mut::<T>(slot);
             let stored = match index {
                 Some(n) => relation.update(n, row, &mut next)?,
                 None => relation.insert(row, &mut next)?,
