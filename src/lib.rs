@@ -20,6 +20,10 @@ pub mod native;
 mod rng;
 #[doc(hidden)]
 pub mod rt;
+mod spacetime_type {
+    // The glob gives way to our derive macro, which has the same name as the trait.
+    pub use spacetimedb_lib::sats::SpacetimeType;
+}
 #[doc(hidden)]
 pub mod table;
 #[cfg(feature = "test-utils")]
@@ -53,7 +57,9 @@ pub use rand08 as rand;
 use rand08::RngCore;
 #[cfg(feature = "rand08")]
 pub use rng::StdbRng;
-pub use sats::SpacetimeType;
+pub use spacetime_type::*;
+/// Describes a type to the Host, and reads and writes it.
+pub use spacetimedb_bindings_macro::SpacetimeType;
 #[doc(hidden)]
 pub use spacetimedb_bindings_macro::__TableHelper;
 pub use spacetimedb_bindings_sys as sys;
