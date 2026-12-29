@@ -149,6 +149,10 @@ version = "0.3"
 version = "0.6"
 
 [[test]]
+name = "held"
+path = "tests/held.rs"
+
+[[test]]
 name = "registry"
 path = "tests/registry.rs"
 
