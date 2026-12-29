@@ -192,7 +192,7 @@ impl<T: Table> Erased for Relation<T> {
     }
 
     fn emit(&self, sink: &mut Sink<'_>) -> Result<(), Errno> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(1_000);
         let mut result = Ok(());
         self.changes(|kind, row| {
             if result.is_ok() {
