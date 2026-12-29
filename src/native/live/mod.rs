@@ -34,6 +34,13 @@ pub trait LiveTable: Sized + 'static {
     fn copy_row(row: &Self::Row) -> Self::Row
     where
         Self: Table;
+    /// Whether both rows have the same BSATN bytes.
+    fn same_row(a: &Self::Row, b: &Self::Row) -> bool
+    where
+        Self: Table,
+    {
+        bsatn::to_vec(a).unwrap() == bsatn::to_vec(b).unwrap()
+    }
     fn generate(row: &mut Self::Row, next: &mut dyn FnMut(u16) -> Result<i128, Errno>) -> Result<(), Errno>
     where
         Self: Table;
@@ -72,6 +79,43 @@ impl<T: Clone> CopyField<T> for &&Field<'_, T> {
 impl<T: Serialize + DeserializeOwned> CopyField<T> for &Field<'_, T> {
     fn copy_field(self) -> T {
         bsatn::from_slice(&bsatn::to_vec(self.0).unwrap()).unwrap()
+    }
+}
+
+pub trait SameField<T> {
+    fn same_field(self, other: &T) -> bool;
+}
+
+/// Types that compare without encoding. Floats compare their bits, as their bytes do.
+pub trait Bits {
+    fn same_bits(&self, other: &Self) -> bool;
+}
+
+macro_rules! bits {
+    ($($ty:ty),*; $($float:ty),*) => {
+        $(impl Bits for $ty {
+            fn same_bits(&self, other: &Self) -> bool {
+                self == other
+            }
+        })*
+        $(impl Bits for $float {
+            fn same_bits(&self, other: &Self) -> bool {
+                self.to_bits() == other.to_bits()
+            }
+        })*
+    };
+}
+bits!(bool, u8, u16, u32, u64, u128, i8, i16, i32, i64, i128, String, Vec<u8>; f32, f64);
+
+impl<T: Bits> SameField<T> for &&Field<'_, T> {
+    fn same_field(self, other: &T) -> bool {
+        self.0.same_bits(other)
+    }
+}
+
+impl<T: Serialize> SameField<T> for &Field<'_, T> {
+    fn same_field(self, other: &T) -> bool {
+        bsatn::to_vec(self.0).unwrap() == bsatn::to_vec(other).unwrap()
     }
 }
 

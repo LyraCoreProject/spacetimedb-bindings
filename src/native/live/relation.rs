@@ -148,7 +148,7 @@ impl<T: Table> Relation<T> {
     fn exact(&self, row: &T::Row) -> Option<Slot> {
         if let Some(i) = self.identity {
             let (slot, found) = self.indexes[i].find(&T::key(row, i))?;
-            return (bytes(&**found) == bytes(row)).then_some(*slot);
+            return T::same_row(found, row).then_some(*slot);
         }
         let target = bytes(row);
         self.rows
@@ -311,7 +311,7 @@ impl<T: Table> Relation<T> {
                 && let Some((slot, found)) = index.find(&key)
                 && Some(*slot) != old
             {
-                if old.is_none() && bytes(&**found) == bytes(&row) {
+                if old.is_none() && T::same_row(found, &row) {
                     return Ok(found.clone());
                 }
                 if !self.inserted(*slot) || old.is_none() {
@@ -382,7 +382,7 @@ impl<T: Table> Relation<T> {
         edit.pending = if edit
             .before
             .as_deref()
-            .is_some_and(|before| bytes(before) == bytes(&*row))
+            .is_some_and(|before| T::same_row(before, &row))
         {
             self.inserts.delete(pos);
             EMPTY
