@@ -1,4 +1,4 @@
-use super::{abi, catch, check, Context};
+use super::{Context, abi, catch, check};
 use std::ptr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,13 +76,31 @@ impl Context<'_> {
     where
         F: Fn(Row<'_>) -> Result<T, abi::Status>,
     {
-        unsafe extern "C" fn visit<T, F: Fn(Row<'_>) -> Result<T, abi::Status>>(
+        let mut rows = Vec::new();
+        self.visit_rows(table, scan, page, |row| {
+            rows.push(decode(row)?);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    pub(super) fn visit_rows<F>(
+        &self,
+        table: Table,
+        scan: Scan<'_>,
+        page: bool,
+        mut consume: F,
+    ) -> Result<(), abi::Status>
+    where
+        F: FnMut(Row<'_>) -> Result<(), abi::Status>,
+    {
+        unsafe extern "C" fn visit<F: FnMut(Row<'_>) -> Result<(), abi::Status>>(
             ctx: abi::Handle,
             row: abi::Bytes,
             offsets: abi::Slice<u16>,
         ) -> abi::Status {
             catch(|| {
-                let (rows, decode) = unsafe { &mut *ctx.cast::<(Vec<T>, F)>() };
+                let consume = unsafe { &mut *ctx.cast::<F>() };
                 let bytes = unsafe { row.get() };
                 let row = if offsets.len == 0 {
                     Row::Bsatn(bytes)
@@ -92,24 +110,16 @@ impl Context<'_> {
                         offsets: unsafe { offsets.get() },
                     }
                 };
-                match decode(row) {
-                    Ok(value) => {
-                        rows.push(value);
-                        abi::OK
-                    }
-                    Err(status) => status,
-                }
+                consume(row).map_or_else(|status| status, |()| abi::OK)
             })
         }
-        let mut result = (Vec::new(), decode);
         let mut request = scan.request(table);
         request.page = page.into();
         let rows = abi::Rows {
-            ctx: ptr::from_mut(&mut result).cast(),
-            row: visit::<T, F>,
+            ctx: ptr::from_mut(&mut consume).cast(),
+            row: visit::<F>,
         };
-        check(unsafe { (self.host.scan)(self.host.ctx, request, rows) })?;
-        Ok(result.0)
+        check(unsafe { (self.host.scan)(self.host.ctx, request, rows) })
     }
 
     pub fn edit(&self, table: Table, kind: u32, scan: Scan<'_>, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status> {

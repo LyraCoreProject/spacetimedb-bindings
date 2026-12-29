@@ -68,12 +68,16 @@ fn count_slot(a: &Active<'_>, slot: usize) -> Result<u64, Errno> {
     }
 }
 
+fn decode_saved<T: Table>(row: Row<'_>) -> Result<T::Row, abi::Status> {
+    match row {
+        Row::Page { bytes, offsets } => T::page(bytes, offsets).ok_or(abi::FAILURE),
+        Row::Bsatn(bytes) => live::decode(bytes).map_err(|_| abi::FAILURE),
+    }
+}
+
 fn saved<T: Table>(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<T::Row> {
     a.ctx
-        .scan(bound.id, scan, T::PAGE, |row| match row {
-            Row::Page { bytes, offsets } => T::page(bytes, offsets).ok_or(abi::FAILURE),
-            Row::Bsatn(bytes) => live::decode(bytes).map_err(|_| abi::FAILURE),
-        })
+        .scan(bound.id, scan, T::PAGE, decode_saved::<T>)
         .expect("saved table scan failed")
 }
 
@@ -94,7 +98,15 @@ pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
                 index: bound.indexes[index].id,
                 key: &bytes,
             };
-            saved::<T>(a, bound, scan).pop()
+            // A unique lookup has at most one row. Decode it into the result directly.
+            let mut found = None;
+            a.ctx
+                .visit_rows(bound.id, scan, T::PAGE, |row| {
+                    found = Some(decode_saved::<T>(row)?);
+                    Ok(())
+                })
+                .expect("saved table lookup failed");
+            found
         }
     })
 }

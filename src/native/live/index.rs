@@ -24,6 +24,13 @@ impl<R> Posting<R> {
         }
     }
 
+    fn prepared(&mut self) -> &mut Vec<Entry<R>> {
+        let Self::Many(entries) = self else {
+            unreachable!()
+        };
+        Rc::get_mut(entries).expect("detached before commit")
+    }
+
     fn prepare(&mut self, extra: usize) {
         if let Self::One(entry) = self {
             *self = Self::Many(Rc::new(vec![entry.clone()]));
@@ -56,19 +63,26 @@ impl<R> Changes<R> {
         }
     }
 
-    fn apply(&mut self, rows: &mut Vec<Entry<R>>) {
-        // Locking merges the delete bitmap and then the insert table in physical order.
+    fn delete(&mut self, rows: &mut Vec<Entry<R>>, positions: &mut [usize]) {
         if rows.len() == self.deletes.len() {
             rows.clear();
         } else {
             self.deletes.sort_unstable();
             for &(_, slot) in &self.deletes {
-                let i = rows.iter().position(|e| e.0 == slot).unwrap();
+                let i = positions[slot];
+                debug_assert_eq!(rows[i].0, slot);
                 rows.swap_remove(i);
+                if let Some(moved) = rows.get(i) {
+                    positions[moved.0] = i;
+                }
             }
         }
+    }
+
+    fn insert(&mut self, rows: &mut Vec<Entry<R>>, positions: &mut [usize]) {
         self.inserts.sort_unstable_by_key(|e| e.0);
         for (_, entry) in self.inserts.drain(..) {
+            positions[entry.0] = rows.len();
             rows.push(entry);
         }
     }
@@ -166,6 +180,8 @@ pub(super) struct Index<R> {
     postings: FxHashMap<Key, Posting<R>>,
     sorted: OnceCell<BTreeSet<Key>>,
     edits: FxHashMap<Key, Changes<R>>,
+    // Slot to offset in its committed group. A boolean key can cover most of a table.
+    positions: Vec<usize>,
 }
 
 impl<R> Index<R> {
@@ -183,6 +199,7 @@ impl<R> Index<R> {
             postings: FxHashMap::default(),
             sorted: OnceCell::new(),
             edits: FxHashMap::default(),
+            positions: Vec::new(),
         }
     }
 
@@ -232,6 +249,9 @@ impl<R> Index<R> {
                     deleted.swap_remove(i);
                 }
                 Layer::Inserted(pos) => {
+                    if slot >= self.positions.len() {
+                        self.positions.resize(slot + 1, 0);
+                    }
                     let changes = self.edits.entry(key.clone()).or_insert_with(Changes::new);
                     changes.inserts.push((pos, (slot, row.clone())));
                     if let Some(keys) = self.sorted.get_mut() {
@@ -289,14 +309,21 @@ impl<R> Index<R> {
     }
 
     pub fn finish(&mut self, commit: bool) {
+        // Locking merges the delete bitmap and then the insert table in physical order.
+        // A row can change keys. Read all old positions before assigning new ones.
+        if commit {
+            for (key, changes) in &mut self.edits {
+                if !changes.deletes.is_empty() {
+                    let rows = self.postings.get_mut(key).unwrap().prepared();
+                    changes.delete(rows, &mut self.positions);
+                }
+            }
+        }
         for (key, mut changes) in self.edits.drain() {
             let posting = self.postings.get_mut(&key).unwrap();
-            let Posting::Many(entries) = posting else {
-                unreachable!()
-            };
-            let rows = Rc::get_mut(entries).unwrap();
+            let rows = posting.prepared();
             if commit {
-                changes.apply(rows);
+                changes.insert(rows, &mut self.positions);
             }
             match rows.len() {
                 0 => {
@@ -308,6 +335,10 @@ impl<R> Index<R> {
                 1 => *posting = Posting::One(rows.pop().unwrap()),
                 _ => {}
             }
+        }
+        // Do not scan an import-sized hash table on every later single-row edit.
+        if self.edits.capacity() > 1024 {
+            self.edits = FxHashMap::default();
         }
     }
 
@@ -336,6 +367,7 @@ impl<R> Index<R> {
         self.sorted.take();
         self.postings.clear();
         self.edits.clear();
+        self.positions.clear();
     }
 
     pub fn scan(&self, query: Query, visible: impl Fn(Slot) -> bool) -> Result<Scan<R>, Errno> {
