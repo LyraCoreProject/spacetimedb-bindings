@@ -40,16 +40,17 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
         if bound.live {
             a.world.store.clear(slot)
         } else {
-            a.ctx
-                .edit(bound.id, abi::CLEAR, Scan::All, &[])
-                .map(|r| r.0)
-                .map_err(errno)
+            a.edit(slot, abi::CLEAR, Scan::All, &[]).map(|r| r.0).map_err(errno)
         }
     })
 }
 
 pub fn count_table<T: Table>() -> Result<u64, Errno> {
     with(|a| count_slot(a, T::slot()))
+}
+
+pub fn revision<T: Table>() -> u64 {
+    with(|a| a.world.revision::<T>())
 }
 
 pub fn count(id: TableId) -> Result<u64, Errno> {
@@ -163,7 +164,7 @@ pub fn remove<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
             let query = index.query(scan).expect("invalid index key");
             a.world.store.table_mut::<T>(slot).delete_scan(n, query).unwrap()
         } else {
-            a.ctx.edit(bound.id, abi::DELETE_SCAN, scan, &[]).unwrap().0
+            a.edit(slot, abi::DELETE_SCAN, scan, &[]).unwrap().0
         }
     })
 }
@@ -176,7 +177,7 @@ pub fn delete<T: Table>(row: &T::Row) -> bool {
             a.world.store.table_mut::<T>(slot).delete(row)
         } else {
             let bytes = IterBuf::serialize(row).unwrap();
-            a.ctx.edit(bound.id, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0
+            a.edit(slot, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0
         }
     })
 }
@@ -205,7 +206,7 @@ pub fn write<T: Table>(mut row: T::Row, index: Option<usize>) -> Result<T::Row, 
                 None => (abi::INSERT, Scan::All),
             };
             let bytes = IterBuf::serialize(&row).unwrap();
-            let (_, generated) = a.ctx.edit(bound.id, kind, scan, &bytes).map_err(errno)?;
+            let (_, generated) = a.edit(slot, kind, scan, &bytes).map_err(errno)?;
             T::integrate_generated_columns(&mut row, &generated);
             Ok(row)
         }

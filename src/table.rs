@@ -346,6 +346,18 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     /// The type of rows stored in this table.
     type Row: SpacetimeType + Serialize + DeserializeOwned + Sized + 'static;
 
+    /// Grows with every write to this table and with every write that is undone. What a call reads
+    /// from the table stays right until it changes. Only the end of a call that wrote a live table
+    /// leaves it as it is, although the rows of an index can change their order then.
+    /// `None` where the Module cannot know of every write.
+    fn revision(&self) -> Option<u64> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return Some(handles::revision::<Self>());
+        }
+        None
+    }
+
     /// Returns the number of rows in this table.
     ///
     /// This reads datastore metadata, so it runs in constant time.
