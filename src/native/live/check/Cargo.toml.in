@@ -1,0 +1,20 @@
+[package]
+name = "live-check"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+spacetimedb = { path = "@bindings@" }
+spacetimedb-datastore = { path = "@engine@/crates/datastore", default-features = false, features = ["portable"] }
+spacetimedb-table = { path = "@engine@/crates/table" }
+spacetimedb-schema = { path = "@engine@/crates/schema", features = ["test"] }
+spacetimedb-lib = { path = "@engine@/crates/lib" }
+spacetimedb-sats = { path = "@engine@/crates/sats" }
+spacetimedb-primitives = { path = "@engine@/crates/primitives" }
+
+[[bin]]
+name = "compare"
+path = "@bindings@/src/native/live/check/compare.rs"

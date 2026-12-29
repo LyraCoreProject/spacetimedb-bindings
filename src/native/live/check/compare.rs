@@ -1,0 +1,411 @@
+mod fixture;
+mod outcomes;
+type Events = fixture::Handle<true>;
+use fixture::*;
+use spacetimedb::Errno;
+use spacetimedb::native::live::{Key, Query, Store};
+use spacetimedb_datastore::{
+    execution_context::Workload,
+    locking_tx_datastore::{
+        IndexScanPointOrRange, MutTxId, datastore::Locking, state_view::StateView,
+    },
+    traits::{IsolationLevel, MutTx, MutTxDatastore},
+};
+use spacetimedb_lib::Identity;
+use spacetimedb_primitives::{TableId, col_list};
+use spacetimedb_sats::{AlgebraicType, ProductType, bsatn::ToBsatn};
+use spacetimedb_schema::{
+    def::BTreeAlgorithm,
+    schema::{ConstraintSchema, IndexSchema, TableSchema},
+    table_name::TableName,
+};
+use spacetimedb_table::page_pool::PagePool;
+
+fn begin(db: &Locking) -> MutTxId {
+    db.begin_mut_tx(IsolationLevel::Serializable, Workload::Sql)
+}
+
+fn mount(tx: &mut MutTxId, event: bool) -> TableId {
+    use AlgebraicType::*;
+    let name = if event {
+        "volatile_events"
+    } else {
+        "volatile_rows"
+    };
+    let mut s = TableSchema::from_product_type(ProductType::from_iter([U64, U32, U8, I32, U64]));
+    s.table_name = TableName::for_test(name);
+    s.primary_key = Some(0.into());
+    s.is_event = event;
+    for (i, cols) in [col_list![0], col_list![1], col_list![2, 3], col_list![2]]
+        .into_iter()
+        .enumerate()
+    {
+        s.indexes.push(IndexSchema::for_test(
+            format!("{name}_i{i}"),
+            BTreeAlgorithm::from(cols),
+        ));
+        if i < 2 {
+            s.constraints.push(ConstraintSchema::unique_for_test(
+                format!("{name}_c{i}"),
+                i as u16,
+            ));
+        }
+    }
+    tx.create_table(s).unwrap()
+}
+
+use spacetimedb::native::live::{Change, decode};
+use spacetimedb::sats::bsatn;
+use spacetimedb_datastore::error::{DatastoreError, IndexError};
+use spacetimedb_primitives::IndexId;
+use spacetimedb_table::table::RowRef;
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
+
+fn error(e: DatastoreError) -> Errno {
+    match e {
+        DatastoreError::Index(IndexError::UniqueConstraintViolation(_)) => {
+            Errno::UNIQUE_ALREADY_EXISTS
+        }
+        DatastoreError::Index(IndexError::KeyNotFound(..)) => Errno::NO_SUCH_ROW,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn read(row: RowRef<'_>) -> Row {
+    decode(&row.to_bsatn_vec().unwrap()).unwrap()
+}
+
+fn sorted(rows: impl Iterator<Item = Row>) -> Vec<Row> {
+    let mut rows = rows.collect::<Vec<_>>();
+    rows.sort();
+    rows
+}
+
+fn verify(tx: &MutTxId, store: &Store, rows: TableId, events: TableId) {
+    let live = store.table::<Rows>(0);
+    assert_eq!(tx.table_row_count(rows).unwrap(), live.count());
+    assert_eq!(store.count(0).unwrap(), live.count());
+    let expected = sorted(tx.iter(rows).unwrap().map(read));
+    assert_eq!(expected, sorted(live.iter().map(|r| (*r).clone())));
+    let positions = expected
+        .iter()
+        .map(|r| (r.area, r.cell))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(store.distinct(0, 2).unwrap(), positions.len() as u64);
+    for row in expected {
+        assert_eq!(**live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
+        assert_eq!(
+            **live.find(1, &Key::from(&row.alias)).unwrap().unwrap(),
+            row
+        );
+    }
+    assert_eq!(tx.table_row_count(events).unwrap(), store.count(1).unwrap());
+    assert!(
+        tx.iter(events)
+            .unwrap()
+            .map(read)
+            .eq(store.table::<Events>(1).iter().map(|r| (*r).clone()))
+    );
+}
+
+fn range<'a>(
+    tx: &'a MutTxId,
+    index: IndexId,
+    area: u8,
+    lo: Bound<i32>,
+    hi: Bound<i32>,
+) -> Vec<RowRef<'a>> {
+    let (lo, hi) = (bsatn::to_vec(&lo).unwrap(), bsatn::to_vec(&hi).unwrap());
+    let prefix = [area];
+    let (_, iter) = tx
+        .index_scan_range(index, &prefix, 1.into(), &lo, &hi)
+        .unwrap();
+    match iter {
+        IndexScanPointOrRange::Point(_, i) => i.collect(),
+        IndexScanPointOrRange::Range(i) => i.collect(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ids {
+    table: TableId,
+    events: TableId,
+    guid: IndexId,
+    position: IndexId,
+}
+
+struct Random(u64);
+impl Random {
+    fn draw(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    fn row(&mut self) -> Row {
+        Row {
+            guid: 1 + self.draw(12),
+            alias: self.draw(12) as u32,
+            area: self.draw(3) as u8,
+            cell: self.draw(9) as i32 - 4,
+            payload: self.draw(4),
+        }
+    }
+}
+
+fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut Random) {
+    let mut row = rng.row();
+    let op = rng.draw(16);
+    if op == 15 {
+        let arg = bsatn::to_vec(&row).unwrap();
+        let engine = db
+            .insert_mut_tx(tx, ids.events, &arg)
+            .map(|(_, r, _)| read(r))
+            .map_err(error);
+        let native = store.table_mut::<Events>(1).insert(row, &mut explicit);
+        assert_eq!(engine.as_ref(), native.as_deref());
+        return;
+    }
+    let live = store.table_mut::<Rows>(0);
+    let key = Key::from(&row.guid);
+    let lookup = |tx: &MutTxId| {
+        tx.index_scan_point(ids.guid, &row.guid.to_le_bytes())
+            .unwrap()
+            .2
+            .next()
+            .map(read)
+    };
+    let old = lookup(tx);
+    assert_eq!(
+        old.as_ref(),
+        live.find(0, &key).unwrap().map(|r| r.as_ref())
+    );
+    if matches!(op, 1 | 4 | 7 | 11)
+        && let Some(old) = old.clone()
+    {
+        row = old;
+    }
+    let arg = bsatn::to_vec(&row).unwrap();
+    match op {
+        0..=3 | 5 | 6 | 11 => {
+            let upsert = matches!(op, 5 | 6 | 11);
+            if upsert && let Some(old) = old {
+                let relation = tx
+                    .index_scan_point(ids.guid, &old.guid.to_le_bytes())
+                    .unwrap()
+                    .2
+                    .next()
+                    .unwrap()
+                    .to_product_value();
+                assert_eq!(db.delete_by_rel_mut_tx(tx, ids.table, [relation]), 1);
+            }
+            let engine = db
+                .insert_mut_tx(tx, ids.table, &arg)
+                .map(|(_, r, _)| read(r))
+                .map_err(error);
+            let native = if upsert {
+                live.upsert(0, row, &mut explicit)
+            } else {
+                live.insert(row, &mut explicit)
+            };
+            assert_eq!(engine.as_ref(), native.as_deref());
+        }
+        4 | 8 => {
+            row.payload += 7;
+            let arg = bsatn::to_vec(&row).unwrap();
+            let engine = db
+                .update_mut_tx(tx, ids.table, ids.guid, &arg)
+                .map(|(_, r, _)| read(r))
+                .map_err(error);
+            let native = live.update(0, row, &mut explicit);
+            assert_eq!(engine.as_ref(), native.as_deref());
+        }
+        7 => {
+            let rel =
+                spacetimedb_sats::product![row.guid, row.alias, row.area, row.cell, row.payload];
+            assert_eq!(
+                db.delete_by_rel_mut_tx(tx, ids.table, [rel]) > 0,
+                live.delete(&row)
+            );
+        }
+        9 => {
+            let hit = tx
+                .index_scan_point(ids.guid, &row.guid.to_le_bytes())
+                .unwrap()
+                .2
+                .next()
+                .map(|r| r.pointer());
+            assert_eq!(
+                db.delete_mut_tx(tx, ids.table, hit) > 0,
+                live.delete_unique(0, &key).unwrap()
+            );
+        }
+        10 => {
+            let engine = tx
+                .index_scan_point(ids.position, &arg[12..17])
+                .unwrap()
+                .2
+                .map(read);
+            let point = Key::tuple([Key::from(&row.area), Key::from(&row.cell)]);
+            let native = live.scan(2, Query::Point(point)).unwrap();
+            assert_eq!(sorted(engine), sorted(native.map(|r| (*r).clone())));
+        }
+        12 | 13 => {
+            let lo = match rng.draw(3) {
+                0 => Unbounded,
+                1 => Excluded(-2),
+                _ => Included(-2),
+            };
+            let hi = match rng.draw(3) {
+                0 => Unbounded,
+                1 => Excluded(3),
+                _ => Included(3),
+            };
+            let query = Query::range(
+                2,
+                &[Key::from(&row.area)],
+                lo.map(|x| Key::from(&x)),
+                hi.map(|x| Key::from(&x)),
+            );
+            let engine = range(tx, ids.position, row.area, lo, hi);
+            let snapshot = live.scan(2, query.clone()).unwrap();
+            let mut expected = engine.iter().copied().map(read).collect::<Vec<_>>();
+            let expected_keys = expected.iter().map(|r| r.cell).collect::<Vec<_>>();
+            if op == 13 {
+                let pointers = engine.into_iter().map(|r| r.pointer()).collect::<Vec<_>>();
+                assert_eq!(
+                    db.delete_mut_tx(tx, ids.table, pointers) as u64,
+                    live.delete_scan(2, query).unwrap()
+                );
+            }
+            let mut actual = snapshot.map(|r| (*r).clone()).collect::<Vec<_>>();
+            assert_eq!(
+                expected_keys,
+                actual.iter().map(|r| r.cell).collect::<Vec<_>>()
+            );
+            expected.sort();
+            actual.sort();
+            assert_eq!(expected, actual);
+        }
+        14 => assert_eq!(tx.clear_table(ids.table).unwrap(), store.clear(0).unwrap()),
+        _ => unreachable!(),
+    }
+}
+
+fn snapshot(store: &Store) -> Vec<Vec<Row>> {
+    let table = store.table::<Rows>(0);
+    (0..=3)
+        .map(|index| {
+            table
+                .scan(index, Query::Range(Unbounded, Unbounded))
+                .unwrap()
+                .map(|r| (*r).clone())
+                .collect()
+        })
+        .collect()
+}
+
+fn main() {
+    let db = Locking::bootstrap(Identity::ZERO, PagePool::new_for_test()).unwrap();
+    let mut tx = begin(&db);
+    let table = mount(&mut tx, false);
+    let events = mount(&mut tx, true);
+    let sequence = tx
+        .create_sequence(spacetimedb_schema::schema::SequenceSchema {
+            sequence_id: spacetimedb_primitives::SequenceId::SENTINEL,
+            table_id: table,
+            col_pos: 0.into(),
+            sequence_name: "rows_seq".into(),
+            start: 1,
+        })
+        .unwrap();
+    db.commit_mut_tx(tx).unwrap();
+    outcomes::sequence(&db, sequence);
+    outcomes::snapshots();
+    outcomes::bounds();
+    outcomes::bsatn_edits();
+    let tx = begin(&db);
+    let index = |name| tx.index_id_from_name_or_alias(name).unwrap().unwrap();
+    let ids = Ids {
+        table,
+        events,
+        guid: index("volatile_rows_i0"),
+        position: index("volatile_rows_i2"),
+    };
+    let _ = db.rollback_mut_tx(tx);
+    let mut store = Store::default();
+    store.mount::<Rows>(0);
+    store.mount::<Events>(1);
+    let seeds = std::env::args()
+        .nth(1)
+        .map_or(2048, |n| n.parse::<u64>().unwrap());
+    for seed in 1..=seeds {
+        let mut rng = Random(seed);
+        for call in 0..4 {
+            let mut tx = begin(&db);
+            let before = snapshot(&store);
+            verify(&tx, &store, table, events);
+            for _ in 0..24 {
+                step(&db, &mut tx, ids, &mut store, &mut rng);
+                verify(&tx, &store, table, events);
+            }
+            if call == 1 || call == 2 {
+                if call == 2 {
+                    let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        store.clear(0).unwrap();
+                        std::panic::resume_unwind(Box::new(()));
+                    }));
+                    assert!(aborted.is_err());
+                }
+                let _ = db.rollback_mut_tx(tx);
+                store.undo();
+                store.undo();
+                assert_eq!(before, snapshot(&store), "undo at seed {seed}");
+            } else {
+                let (_, delta, _, _) = db.commit_mut_tx(tx).unwrap().unwrap();
+                for (id, table) in [(0, table), (1, events)] {
+                    let mut adds = Vec::new();
+                    let mut removes = Vec::new();
+                    store
+                        .changes(id, &mut |kind, bytes| {
+                            if kind == Change::Removed {
+                                removes.push(bytes.to_vec());
+                            } else {
+                                assert_eq!(kind == Change::Event, id == 1);
+                                adds.push(bytes.to_vec());
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                    let mut expected = delta
+                        .inserts_for_table(table)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|r| r.to_bsatn_vec().unwrap())
+                        .collect::<Vec<_>>();
+                    let mut deleted = delta
+                        .deletes_for_table(table)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|r| r.to_bsatn_vec().unwrap())
+                        .collect::<Vec<_>>();
+                    if id == 0 {
+                        expected.sort();
+                        adds.sort();
+                    }
+                    deleted.sort();
+                    removes.sort();
+                    assert_eq!(expected, adds, "inserts at seed {seed}");
+                    assert_eq!(deleted, removes, "deletes at seed {seed}");
+                }
+                store.finish();
+            }
+        }
+    }
+    println!(
+        "{seeds} seeds, {} transactions, {} operations",
+        seeds * 4,
+        seeds * 96
+    );
+}

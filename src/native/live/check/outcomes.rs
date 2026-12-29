@@ -1,0 +1,253 @@
+use crate::fixture::*;
+use crate::{Events, begin, snapshot};
+use spacetimedb::Errno;
+use spacetimedb::native::live::{Change, Key, Query, Store, generate};
+use spacetimedb_datastore::locking_tx_datastore::datastore::Locking;
+use spacetimedb_datastore::traits::MutTx;
+use spacetimedb_primitives::SequenceId;
+use std::ops::Bound::{Excluded, Included, Unbounded};
+
+fn row(guid: u64) -> Row {
+    Row {
+        guid,
+        alias: guid as u32,
+        area: 1,
+        cell: -1,
+        payload: guid,
+    }
+}
+
+fn world() -> Store {
+    let mut store = Store::default();
+    store.mount::<Rows>(0);
+    store.mount::<Events>(1);
+    store
+}
+
+pub fn sequence(db: &Locking, sequence: SequenceId) {
+    let mut store = world();
+    for _ in 0..3 {
+        let mut tx = begin(db);
+        let mut issued = None;
+        let next = &mut |column| {
+            assert_eq!(column, 0);
+            let id = tx.get_next_sequence_value(sequence).unwrap();
+            assert!(issued.replace(id).is_none());
+            Ok(id)
+        };
+        let r = store.table_mut::<Rows>(0).insert(row(0), next).unwrap();
+        assert_eq!(Some(i128::from(r.guid)), issued);
+        store.undo();
+        let _ = db.rollback_mut_tx(tx);
+    }
+    let fail = &mut |_| Err(Errno::AUTO_INC_OVERFLOW);
+    let table = store.table_mut::<Rows>(0);
+    assert_eq!(
+        table.insert(row(0), fail).unwrap_err(),
+        Errno::AUTO_INC_OVERFLOW
+    );
+    assert_eq!(table.count(), 0);
+    let mut byte = 0u8;
+    generate(&mut byte, 1, &mut |_| Ok(257)).unwrap();
+    assert_eq!(byte, 1);
+    let mut wide = spacetimedb::sats::u256::ZERO;
+    generate(&mut wide, 1, &mut |_| Ok(-1)).unwrap();
+    assert_eq!(wide, spacetimedb::sats::u256::from(u128::MAX));
+}
+
+pub fn snapshots() {
+    let mut store = world();
+    for i in 1..=20 {
+        store
+            .table_mut::<Rows>(0)
+            .insert(row(i), &mut explicit)
+            .unwrap();
+    }
+    store.finish();
+    let before = snapshot(&store);
+    let table = store.table_mut::<Rows>(0);
+    let query = Query::Point(Key::from(&1u8));
+    let mut old = table.scan(3, query.clone()).unwrap();
+    let mut all = table.iter();
+    assert_eq!(old.next().unwrap().guid, 1);
+    let mut changed = row(2);
+    changed.alias = 1;
+    assert_eq!(
+        table.upsert(0, changed, &mut explicit).unwrap_err(),
+        Errno::UNIQUE_ALREADY_EXISTS
+    );
+    assert!(table.find(0, &Key::from(&2u64)).unwrap().is_none());
+    let mut pending = table.scan(3, query.clone()).unwrap();
+    assert_eq!(store.clear(0).unwrap(), 20);
+    store.undo();
+    assert_eq!(before, snapshot(&store));
+
+    // A deletion shifts every later posting. Exercise both replacement and undo.
+    let table = store.table_mut::<Rows>(0);
+    table.delete(&row(1));
+    table
+        .update(
+            0,
+            Row {
+                payload: 42,
+                ..row(17)
+            },
+            &mut explicit,
+        )
+        .unwrap();
+    assert_eq!(
+        table
+            .scan(3, query.clone())
+            .unwrap()
+            .next()
+            .unwrap()
+            .payload,
+        42
+    );
+    store.undo();
+    assert_eq!(before, snapshot(&store));
+
+    // Undo must vacate both new keys before either original key is restored.
+    let table = store.table_mut::<Rows>(0);
+    for (guid, alias) in [(1, 21), (2, 1), (1, 2)] {
+        table
+            .update(0, Row { alias, ..row(guid) }, &mut explicit)
+            .unwrap();
+    }
+    assert_eq!(table.find(1, &Key::from(&1u32)).unwrap().unwrap().guid, 2);
+    store.undo();
+    assert_eq!(before, snapshot(&store));
+
+    store.clear(0).unwrap();
+    store.finish();
+    for i in 21..=40 {
+        store
+            .table_mut::<Rows>(0)
+            .insert(row(i), &mut explicit)
+            .unwrap();
+    }
+    store.finish();
+    assert!(old.by_ref().map(|r| r.guid).eq(2..=20));
+    assert!(all.by_ref().map(|r| r.guid).eq(1..=20));
+    assert!(
+        pending
+            .by_ref()
+            .map(|r| r.guid)
+            .eq((1..=20).filter(|&i| i != 2))
+    );
+    let table = store.table_mut::<Rows>(0);
+    assert_eq!(table.distinct(2).unwrap(), 1);
+    assert_eq!(table.delete_scan(3, query).unwrap(), 20);
+    store.undo();
+    assert_eq!(store.count(0).unwrap(), 20);
+
+    let mut copy = world();
+    store.export(0, &mut |bytes| copy.import(0, bytes)).unwrap();
+    assert!(copy.touched().is_empty());
+    assert_eq!(snapshot(&store), snapshot(&copy));
+    assert!(copy.import(0, &[]).is_err());
+    let mut malformed = spacetimedb::sats::bsatn::to_vec(&row(42)).unwrap();
+    malformed.push(0);
+    assert_eq!(copy.import(0, &malformed), Err(Errno::BSATN_DECODE_ERROR));
+    let rows = copy.table_mut::<Rows>(0);
+    rows.upsert(0, row(21), &mut explicit).unwrap();
+    rows.changes(|_, _| panic!("identical reinsertion should cancel"));
+    rows.delete(&row(21));
+    let mut deleted = Vec::new();
+    rows.changes(|kind, r| deleted.push((kind, r.guid)));
+    assert_eq!(deleted, [(Change::Removed, 21)]);
+    copy.finish();
+    assert_eq!(copy.count(0).unwrap(), 19);
+    assert_eq!(store.count(0).unwrap(), 20);
+}
+
+pub fn bounds() {
+    let mut store = world();
+    let table = store.table_mut::<Rows>(0);
+    for (i, cell) in [i32::MIN, -1, 0, i32::MAX].into_iter().enumerate() {
+        for area in 0..3 {
+            let guid = 1 + 3 * i as u64 + area as u64;
+            table
+                .insert(
+                    Row {
+                        area,
+                        cell,
+                        ..row(guid)
+                    },
+                    &mut explicit,
+                )
+                .unwrap();
+        }
+    }
+    let key = Key::from(&1u8);
+    for (lo, hi, expected) in [
+        (Included(key.clone()), Included(key.clone()), 4),
+        (Excluded(key.clone()), Excluded(key.clone()), 0),
+        (Unbounded, Excluded(key.clone()), 4),
+        (Excluded(key.clone()), Unbounded, 4),
+    ] {
+        let rows = table.scan(2, Query::range(2, &[], lo, hi)).unwrap();
+        assert_eq!(rows.len(), expected);
+    }
+    let cells = table
+        .scan(2, Query::range(2, &[key], Unbounded, Unbounded))
+        .unwrap();
+    assert!(cells.map(|r| r.cell).eq([i32::MIN, -1, 0, i32::MAX]));
+}
+
+pub fn bsatn_edits() {
+    use spacetimedb::native::live::Mutation;
+    use spacetimedb::sats::{AlgebraicType, bsatn::to_vec};
+    let mut store = world();
+    let original = to_vec(&row(1)).unwrap();
+    store
+        .edit(0, Mutation::Insert(&original), &mut explicit)
+        .unwrap();
+    store.finish();
+    let table = store.table_mut::<Rows>(0);
+    table
+        .update(1, Row { guid: 2, ..row(1) }, &mut explicit)
+        .unwrap();
+    table.update(0, row(2), &mut explicit).unwrap();
+    table.insert(row(1), &mut explicit).unwrap();
+    let mut net = Vec::new();
+    table.changes(|kind, row| net.push((kind, row.guid)));
+    assert_eq!(net, [(Change::Added, 2)]);
+    store.undo();
+
+    let changed = to_vec(&Row { cell: 5, ..row(1) }).unwrap();
+    store
+        .edit(0, Mutation::Update(0, &changed), &mut explicit)
+        .unwrap();
+
+    let types = [AlgebraicType::U8, AlgebraicType::I32];
+    let point = Query::point_bsatn(&types, &changed[12..17]).unwrap();
+    let lo = to_vec(&Excluded(4i32)).unwrap();
+    let hi = to_vec(&Included(5i32)).unwrap();
+    let range = Query::range_bsatn(&types, 1, &[1], &lo, &hi).unwrap();
+    for query in [point, range.clone()] {
+        let mut actual = Vec::new();
+        store
+            .scan(0, 2, query, &mut |bytes| {
+                actual.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(changed, actual);
+    }
+    assert!(Query::point_bsatn(&types, &[1]).is_err());
+    assert!(Query::range_bsatn(&types, 1, &[1, 2], &lo, &hi).is_err());
+    assert!(Query::range_bsatn(&types, 1, &[1], &lo, &[]).is_err());
+    assert_eq!(
+        store.edit(0, Mutation::DeleteScan(2, range), &mut explicit),
+        Ok(1)
+    );
+    store.undo();
+    assert_eq!(
+        store.edit(0, Mutation::Delete(&original), &mut explicit),
+        Ok(1)
+    );
+    store.finish();
+    assert_eq!(store.count(0), Ok(0));
+    assert_eq!(store.count(4), Err(Errno::NO_SUCH_TABLE));
+}

@@ -1,5 +1,6 @@
 mod context;
 mod durable;
+pub mod live;
 
 pub use context::{rules, Context, Module};
 pub use durable::{Row, Scan, Table};
