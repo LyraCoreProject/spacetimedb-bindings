@@ -1,9 +1,15 @@
-> **LyraCore fork.** This is the `spacetimedb` crate 2.14.0 from crates.io, by Clockwork Labs
-> ([clockworklabs/SpacetimeDB](https://github.com/clockworklabs/SpacetimeDB), `crates/bindings`), with two changes.
-> First, a row is decoded from the slice of the buffer that is left, instead of through a reader that copies each
-> field on its own. Second, a Module instance asks the host for each table id once, as SpacetimeDB does itself after
-> 2.14; upstream calls the method `table_id_of`. No row format and no schema changes. Each change is one commit on
-> top of the unchanged import. LyraCore pins this fork in its root `Cargo.toml`. The license is unchanged: Apache-2.0.
+> **LyraCore fork.** The `spacetimedb` and `spacetimedb-bindings-macro` crates were imported
+> from crates.io at 2.14.0, from Clockwork Labs'
+> [SpacetimeDB](https://github.com/clockworklabs/SpacetimeDB). Each unchanged import has its own
+> commit and Apache-2.0 license file. LyraCore pins the fork in its root `Cargo.toml`.
+>
+> The bindings decode each row directly from the remaining buffer and ask the host for each table
+> ID once per Module instance. The macro crate lives in `macro/`. On wasm32 it keeps the original
+> preinit exports. On native targets `inventory` collects the same declarations across Rust modules
+> and crates on Linux and macOS without linker scripts or platform-specific section readers.
+> `rt::registry::Registry::load()` sorts those entries by WASM export name before building the V10
+> schema. Reducer IDs follow the order in that schema. The generated table handles supply typed
+> index keys and sequence fields to the live store.
 
 # SpacetimeDB Rust Module Library
 

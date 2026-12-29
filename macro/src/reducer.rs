@@ -155,10 +155,14 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
     let lt_where_clause = &lt_params.where_clause;
 
     let generated_describe_function = quote! {
-        #[unsafe(export_name = #register_describer_symbol)]
-        pub extern "C" fn __register_describer() {
-            spacetimedb::rt::register_reducer::<_, #func_name>(#func_name)
-        }
+        spacetimedb::__preinit!(#register_describer_symbol,
+            spacetimedb::rt::registry::Item::Reducer(#reducer_name, |__ctx, __args| {
+                spacetimedb::rt::registry::invoke(#func_name, __ctx, __args)
+            });
+            pub fn __register_describer() {
+                spacetimedb::rt::register_reducer::<_, #func_name>(#func_name)
+            }
+        );
     };
     let test_utils_registration = native_test_utils_registration(quote! {
         __register_describer()

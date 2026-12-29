@@ -50,10 +50,11 @@ pub(crate) fn handler_impl(args: TokenStream, original_function: &ItemFn) -> syn
     let lifetime_where_clause = &lifetime_params.where_clause;
 
     let generated_describe_function = quote! {
-        #[unsafe(export_name = #register_describer_symbol)]
-        pub extern "C" fn __register_describer() {
-            spacetimedb::rt::register_http_handler(#handler_name, #internal_ident)
-        }
+        spacetimedb::__preinit!(#register_describer_symbol;
+            pub fn __register_describer() {
+                spacetimedb::rt::register_http_handler(#handler_name, #internal_ident)
+            }
+        );
     };
 
     Ok(quote! {
@@ -104,10 +105,11 @@ pub(crate) fn router_impl(args: TokenStream, original_function: &ItemFn) -> syn:
         };
 
         const _: () = {
-            #[unsafe(export_name = #register_symbol)]
-            pub extern "C" fn __register_router() {
-                spacetimedb::rt::register_http_router(#func_name)
-            }
+            spacetimedb::__preinit!(#register_symbol;
+                pub fn __register_router() {
+                    spacetimedb::rt::register_http_router(#func_name)
+                }
+            );
         };
     })
 }

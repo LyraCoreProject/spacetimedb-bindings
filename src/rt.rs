@@ -28,6 +28,9 @@ pub use sys::raw::{BytesSink, BytesSource};
 use crate::http::{self, HandlerContext};
 use crate::{ProcedureContext, ProcedureResult};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod registry;
+
 pub trait IntoVec<T> {
     fn into_vec(self) -> Vec<T>;
 }
@@ -1680,13 +1683,35 @@ fn write_to_sink(sink: BytesSink, mut buf: &[u8]) {
 
 #[macro_export]
 #[doc(hidden)]
+macro_rules! __preinit {
+    ($key:expr; $($func:tt)*) => {
+        $crate::__preinit!($key, $crate::rt::registry::Item::Schema; $($func)*);
+    };
+    ($key:expr, $item:expr; $vis:vis fn $name:ident() $body:block) => {
+        #[cfg_attr(target_arch = "wasm32", unsafe(export_name = $key))]
+        $vis extern "C" fn $name() $body
+
+        #[cfg(not(target_arch = "wasm32"))]
+        $crate::rt::registry::submit! {
+            $crate::rt::registry::Registration {
+                key: $key,
+                register: $name,
+                item: $item,
+            }
+        }
+    };
+}
+
+#[macro_export]
+#[doc(hidden)]
 macro_rules! __make_register_reftype {
     ($ty:ty, $name:literal) => {
         const _: () = {
-            #[unsafe(export_name = concat!("__preinit__20_register_describer_", $name))]
-            extern "C" fn __register_describer() {
-                $crate::rt::register_reftype::<$ty>()
-            }
+            $crate::__preinit!(concat!("__preinit__20_register_describer_", $name);
+                fn __register_describer() {
+                    $crate::rt::register_reftype::<$ty>()
+                }
+            );
 
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
             #[used]

@@ -81,10 +81,11 @@ pub(crate) fn procedure_impl(_args: ProcedureArgs, original_function: &ItemFn) -
     let lifetime_where_clause = &lifetime_params.where_clause;
 
     let generated_describe_function = quote! {
-        #[unsafe(export_name = #register_describer_symbol)]
-        pub extern "C" fn __register_describer() {
-            spacetimedb::rt::register_procedure::<_, _, #func_name>(#func_name)
-        }
+        spacetimedb::__preinit!(#register_describer_symbol;
+            pub fn __register_describer() {
+                spacetimedb::rt::register_procedure::<_, _, #func_name>(#func_name)
+            }
+        );
     };
     let test_utils_registration = native_test_utils_registration(quote! {
         __register_describer()

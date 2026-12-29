@@ -96,6 +96,7 @@ version = "1.0.128"
 features = ["raw_value"]
 
 [dependencies.spacetimedb-bindings-macro]
+path = "macro"
 version = "=2.14.0"
 
 [dependencies.spacetimedb-bindings-sys]
@@ -140,6 +141,40 @@ result_large_err = "allow"
 level = "warn"
 priority = 0
 check-cfg = ["cfg(tokio_unstable)"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.inventory]
+version = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.convert_case]
+version = "0.6"
+
+[[test]]
+name = "registry"
+path = "tests/registry.rs"
+
+[[test]]
+name = "registry_duplicate"
+path = "tests/registry/duplicate.rs"
+
+[[test]]
+name = "registry_function"
+path = "tests/registry/function.rs"
+
+[[test]]
+name = "registry_procedure"
+path = "tests/registry/procedure.rs"
+
+[[test]]
+name = "registry_renamed"
+path = "tests/registry/renamed.rs"
+
+[[test]]
+name = "registry_schedule"
+path = "tests/registry/schedule.rs"
+
+[[test]]
+name = "registry_view"
+path = "tests/registry/view.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.lyracore-rules-abi]
 path = "abi"

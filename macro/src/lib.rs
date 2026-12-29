@@ -332,10 +332,11 @@ pub fn client_visibility_filter(args: StdTokenStream, item: StdTokenStream) -> S
             #item
 
             const _: () = {
-                #[unsafe(export_name = #register_rls_symbol)]
-                extern "C" fn __register_client_visibility_filter() {
-                    spacetimedb::rt::register_row_level_security(#rls_ident.sql_text())
-                }
+                spacetimedb::__preinit!(#register_rls_symbol;
+                    fn __register_client_visibility_filter() {
+                        spacetimedb::rt::register_row_level_security(#rls_ident.sql_text())
+                    }
+                );
 
                 #test_utils_registration
             };
@@ -387,10 +388,11 @@ pub fn settings(args: StdTokenStream, item: StdTokenStream) -> StdTokenStream {
             #item
 
             const _: () = {
-                #[unsafe(export_name = #register_symbol)]
-                extern "C" fn __register_setting() {
-                    #register_call
-                }
+                spacetimedb::__preinit!(#register_symbol;
+                    fn __register_setting() {
+                        #register_call
+                    }
+                );
 
                 #test_utils_registration
             };

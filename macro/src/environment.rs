@@ -118,10 +118,11 @@ pub(crate) fn expand(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             #(#methods)*
         }
         const _: () = {
-            #[unsafe(export_name = #symbol)]
-            extern "C" fn __register_environment() {
-                ::spacetimedb::rt::register_environment(|| ::std::vec![#(#declarations),*]);
-            }
+            spacetimedb::__preinit!(#symbol;
+                fn __register_environment() {
+                    ::spacetimedb::rt::register_environment(|| ::std::vec![#(#declarations),*]);
+                }
+            );
             #test_utils_registration
         };
     })

@@ -1385,11 +1385,51 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
 
     let register_describer_symbol = format!("__preinit__20_register_describer_{table_ident}");
 
-    let describe_table_func = quote! {
-        #[unsafe(export_name = #register_describer_symbol)]
-        extern "C" fn __register_describer() {
-            spacetimedb::rt::register_table::<#tablehandle_ident>()
+    let keys = indices.iter().enumerate().map(|(index, desc)| {
+        let fields = desc.kind.columns().iter().map(|col| col.ident);
+        quote!(#index => Key::tuple([#(Key::from(&row.#fields)),*]),)
+    });
+    let generated_fields = sequenced_columns.iter().map(|col| {
+        let field = col.ident;
+        let column = col.index;
+        quote!(spacetimedb::native::live::generate(&mut row.#field, #column, next)?;)
+    });
+    let field_names = columns.iter().map(|col| col.ident);
+    let live_table = quote! {
+        #[cfg(not(target_arch = "wasm32"))]
+        impl spacetimedb::native::live::LiveTable for #tablehandle_ident {
+            fn key(row: &Self::Row, index: usize) -> spacetimedb::native::live::Key {
+                use spacetimedb::native::live::Key;
+                match index {
+                    #(#keys)*
+                    _ => panic!("unknown index {index} on {}", #table_name),
+                }
+            }
+
+            fn copy_row(row: &Self::Row) -> Self::Row {
+                use spacetimedb::native::live::CopyField as _;
+                #row_type {
+                    #(#field_names: (&&spacetimedb::native::live::Field(&row.#field_names)).copy_field()),*
+                }
+            }
+
+            fn generate(
+                row: &mut Self::Row,
+                next: &mut dyn FnMut(u16) -> Result<i128, spacetimedb::Errno>,
+            ) -> Result<(), spacetimedb::Errno> {
+                #(#generated_fields)*
+                Ok(())
+            }
         }
+    };
+
+    let describe_table_func = quote! {
+        spacetimedb::__preinit!(#register_describer_symbol,
+            spacetimedb::rt::registry::Item::table::<#tablehandle_ident>();
+            fn __register_describer() {
+                spacetimedb::rt::register_table::<#tablehandle_ident>()
+            }
+        );
     };
 
     let table_handle_value = quote! {
@@ -1613,6 +1653,7 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
             }
 
             #tabletype_impl
+            #live_table
 
             #explicit_names_impl
 
