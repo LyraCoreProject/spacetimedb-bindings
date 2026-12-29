@@ -1,0 +1,183 @@
+use super::{abi, catch, check, Table};
+use spacetimedb_lib::{bsatn, RawModuleDef};
+
+pub struct Context<'call> {
+    pub(super) host: &'call abi::Host,
+    pub connection: [u8; 16],
+    pub claims: &'call [u8],
+}
+
+impl Context<'_> {
+    pub fn time(&self) -> Result<i64, abi::Status> {
+        let mut micros = 0;
+        check(unsafe { (self.host.time)(self.host.ctx, &mut micros) })?;
+        Ok(micros)
+    }
+
+    pub fn sender(&self) -> Result<[u8; 32], abi::Status> {
+        let mut identity = [0; 32];
+        check(unsafe { (self.host.sender)(self.host.ctx, &mut identity) })?;
+        Ok(identity)
+    }
+
+    pub fn log(&self, level: u8, message: &str) -> Result<(), abi::Status> {
+        check(unsafe { (self.host.log)(self.host.ctx, level, message.as_bytes().into()) })
+    }
+
+    pub fn next(&self, table: Table, column: u16) -> Result<i128, abi::Status> {
+        let mut bytes = [0; 16];
+        check(unsafe { (self.host.sequence)(self.host.ctx, table.0, column, &mut bytes) })?;
+        Ok(i128::from_le_bytes(bytes))
+    }
+}
+
+pub trait Module: Sized + 'static {
+    fn describe() -> RawModuleDef;
+    fn open(identity: [u8; 32], tables: &[abi::Binding], indexes: &[abi::Binding]) -> Result<Self, abi::Status>;
+    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, String>;
+    fn prepare(
+        &mut self,
+        emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
+    ) -> Result<(), abi::Status>;
+    fn finish(&mut self);
+    fn undo(&mut self);
+    fn scan(
+        &self,
+        scan: &abi::Scan,
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), abi::Status>,
+    ) -> Result<(), abi::Status>;
+    fn edit(&mut self, kind: u32, scan: &abi::Scan, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status>;
+    fn count(&self, table: Table) -> Result<u64, abi::Status>;
+}
+
+pub const fn rules<M: Module>() -> abi::Rules {
+    abi::Rules {
+        header: abi::HEADER,
+        describe: describe::<M>,
+        open: open::<M>,
+        call: call::<M>,
+        prepare: prepare::<M>,
+        finish: finish::<M>,
+        undo: undo::<M>,
+        close: close::<M>,
+        scan: scan::<M>,
+        edit: edit::<M>,
+        count: count::<M>,
+    }
+}
+
+unsafe extern "C" fn describe<M: Module>(sink: abi::Sink) -> abi::Status {
+    catch(|| match bsatn::to_vec(&M::describe()) {
+        Ok(bytes) => unsafe { (sink.write)(sink.ctx, bytes.as_slice().into()) },
+        Err(_) => abi::FAILURE,
+    })
+}
+
+unsafe extern "C" fn open<M: Module>(args: *const abi::Open, out: *mut abi::Handle) -> abi::Status {
+    catch(|| {
+        let open = unsafe { &*args };
+        let world = unsafe { M::open(open.identity, open.tables.get(), open.indexes.get()) };
+        match world {
+            Ok(world) => {
+                unsafe { out.write(Box::into_raw(Box::new(world)).cast()) };
+                abi::OK
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call, out: abi::Sink) -> abi::Status {
+    catch(|| {
+        let call = unsafe { &*args };
+        let mut ctx = Context {
+            host: unsafe { &*call.host },
+            connection: call.connection,
+            claims: unsafe { call.claims.get() },
+        };
+        let world = unsafe { &mut *world.cast::<M>() };
+        match world.call(&mut ctx, call.reducer, unsafe { call.args.get() }) {
+            Ok(None) => abi::OK,
+            Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
+            Err(error) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
+                abi::OK => abi::USER,
+                status => status,
+            },
+        }
+    })
+}
+
+unsafe extern "C" fn prepare<M: Module>(world: abi::Handle, sink: abi::Changes) -> abi::Status {
+    catch(|| {
+        let world = unsafe { &mut *world.cast::<M>() };
+        world
+            .prepare(&mut |table, kind, row| check(unsafe { (sink.emit)(sink.ctx, table.0, kind, row.into()) }))
+            .err()
+            .unwrap_or(abi::OK)
+    })
+}
+
+unsafe extern "C" fn finish<M: Module>(world: abi::Handle) -> abi::Status {
+    catch(|| {
+        unsafe { &mut *world.cast::<M>() }.finish();
+        abi::OK
+    })
+}
+
+unsafe extern "C" fn undo<M: Module>(world: abi::Handle) -> abi::Status {
+    catch(|| {
+        unsafe { &mut *world.cast::<M>() }.undo();
+        abi::OK
+    })
+}
+
+unsafe extern "C" fn close<M: Module>(world: abi::Handle) -> abi::Status {
+    catch(|| {
+        drop(unsafe { Box::from_raw(world.cast::<M>()) });
+        abi::OK
+    })
+}
+
+unsafe extern "C" fn scan<M: Module>(world: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> abi::Status {
+    catch(|| {
+        let world = unsafe { &*world.cast::<M>() };
+        world
+            .scan(&scan, &mut |row| {
+                check(unsafe { (rows.row)(rows.ctx, row.into(), [].as_slice().into()) })
+            })
+            .err()
+            .unwrap_or(abi::OK)
+    })
+}
+
+unsafe extern "C" fn edit<M: Module>(
+    world: abi::Handle,
+    edit: abi::Edit,
+    sink: abi::Sink,
+    count: *mut u64,
+) -> abi::Status {
+    catch(|| {
+        let world = unsafe { &mut *world.cast::<M>() };
+        match world.edit(edit.kind, &edit.scan, unsafe { edit.row.get() }) {
+            Ok((n, generated)) => {
+                unsafe { count.write(n) };
+                if matches!(edit.kind, abi::INSERT | abi::UPDATE) {
+                    unsafe { (sink.write)(sink.ctx, generated.as_slice().into()) }
+                } else {
+                    abi::OK
+                }
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+unsafe extern "C" fn count<M: Module>(world: abi::Handle, table: u32, count: *mut u64) -> abi::Status {
+    catch(|| match unsafe { &*world.cast::<M>() }.count(Table(table)) {
+        Ok(n) => {
+            unsafe { count.write(n) };
+            abi::OK
+        }
+        Err(status) => status,
+    })
+}

@@ -136,3 +136,6 @@ result_large_err = "allow"
 level = "warn"
 priority = 0
 check-cfg = ["cfg(tokio_unstable)"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.lyracore-rules-abi]
+path = "abi"

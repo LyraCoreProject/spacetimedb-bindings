@@ -1,0 +1,16 @@
+[package]
+name = "native-module"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+spacetimedb = { path = "../..", default-features = false }
+spacetimedb-lib = { version = "=2.14.0", default-features = false }
+
+[[example]]
+name = "wrong_version"
+crate-type = ["cdylib"]
