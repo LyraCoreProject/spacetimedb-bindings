@@ -101,6 +101,29 @@ fn exercise(ctx: &ReducerContext) {
 #[reducer]
 fn refuse(ctx: &ReducerContext) -> Result<(), String> {
     assert!(REMEMBERED.get());
+    // A mutable transaction chains two ordered ranges. Pending rows come
+    // before the remaining committed rows, even for different keys.
+    macro_rules! ranges {
+        ($table:expr, $row:ident) => {{
+            let table = $table;
+            for value in [15, 13] {
+                table.insert($row {
+                    id: value.into(),
+                    value,
+                    area: -2,
+                    flag: false,
+                });
+            }
+            let values = table
+                .by_area()
+                .filter((-2i16, 10u32..))
+                .map(|row| row.value);
+            assert_eq!(values.collect::<Vec<_>>(), [13, 15, 11]);
+            assert_eq!(table.by_area().delete((-2i16, 13u32..)), 2);
+        }};
+    }
+    ranges!(ctx.db.saved(), Saved);
+    ranges!(ctx.db.live(), Live);
     assert_eq!(ctx.db.saved().clear(), 1);
     assert_eq!(ctx.db.live().clear(), 1);
     Err("both go back".into())
