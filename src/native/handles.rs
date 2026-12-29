@@ -52,7 +52,38 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
 }
 
 pub fn count_table<T: Table>() -> Result<u64, Errno> {
-    with(|a| count_slot(a, T::slot()))
+    if known_empty::<T>() {
+        return Ok(0);
+    }
+    with(|a| {
+        let count = count_slot(a, T::slot())?;
+        note_empty::<T>(a, count);
+        Ok(count)
+    })
+}
+
+/// Whether an earlier read found the table empty, and nothing wrote to it since. Most tables that a
+/// call asks have no rows, so the callers ask this before they build a key.
+#[inline]
+pub fn known_empty<T: Table>() -> bool {
+    slot_is_empty(T::slot())
+}
+
+/// One copy of this code serves every table.
+#[inline(never)]
+fn slot_is_empty(slot: usize) -> bool {
+    with(|a| {
+        let empty = a.world.known_empty(slot);
+        debug_assert!(!empty || count_slot(a, slot) == Ok(0), "table {slot} has rows");
+        empty
+    })
+}
+
+fn note_empty<T: Table>(a: &mut Active<'_>, count: u64) {
+    // The Host deletes the row of a finished timer itself, and a failed call brings it back.
+    if count == 0 && T::SCHEDULE.is_none() {
+        a.world.store.empty[T::slot()] = true;
+    }
 }
 
 pub fn revision<T: Table>() -> u64 {
@@ -90,7 +121,9 @@ fn saved<T: Table>(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<T::Row>
 
 /// Rows of a saved table with this key in full.
 fn point<T: Table>(a: &mut Active<'_>, index: usize, key: Key, bytes: &[u8]) -> Answer<T::Row> {
-    held::answer::<T>(a, index, key, |a| {
+    let read = std::cell::Cell::new(false);
+    let rows = held::answer::<T>(a, index, key, |a| {
+        read.set(true);
         let bound = &a.world.tables[T::slot()];
         let index = bound.indexes[index].id;
         let size = std::cell::Cell::new(0);
@@ -103,7 +136,12 @@ fn point<T: Table>(a: &mut Active<'_>, index: usize, key: Key, bytes: &[u8]) -> 
         let scan = Scan::Point { index, key: bytes };
         let rows = a.ctx.scan(bound.id, scan, T::PAGE, decode);
         (rows.expect("saved table lookup failed"), size.get())
-    })
+    });
+    if rows.is_empty() && read.get() {
+        let count = count_slot(a, T::slot()).expect("saved table count failed");
+        note_empty::<T>(a, count);
+    }
+    rows
 }
 
 pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
@@ -115,7 +153,13 @@ pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T:
         let slot = T::slot();
         let number = Key::from(key);
         if a.world.tables[slot].live {
-            a.world.store.table::<T>(slot).find(index, &number).unwrap().cloned()
+            let table = a.world.store.table::<T>(slot);
+            let row = table.find(index, &number).unwrap().cloned();
+            if row.is_none() {
+                let count = table.count();
+                note_empty::<T>(a, count);
+            }
+            row
         } else {
             let bytes = IterBuf::serialize(key).unwrap();
             point::<T>(a, index, number, &bytes).first().cloned()
@@ -133,6 +177,10 @@ pub fn all<T: Table>() -> Rows<T::Row> {
             Rows(RowSource::Saved(saved::<T>(a, bound, Scan::All).into_iter()))
         }
     })
+}
+
+pub fn no_rows<T: Table>() -> Rows<T::Row> {
+    Rows(RowSource::Live(live::Scan::new(), T::copy_row))
 }
 
 pub type Bounds<'a> = Option<(u16, &'a [u8], &'a [u8])>;
@@ -161,10 +209,13 @@ pub fn scan<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> Rows<T::Row> {
         }
         let query = index.query(scan).expect("invalid index key");
         if bound.live {
-            return Rows(RowSource::Live(
-                a.world.store.table::<T>(slot).scan(n, query).unwrap(),
-                T::copy_row,
-            ));
+            let table = a.world.store.table::<T>(slot);
+            let rows = table.scan(n, query).unwrap();
+            if rows.len() == 0 {
+                let count = table.count();
+                note_empty::<T>(a, count);
+            }
+            return Rows(RowSource::Live(rows, T::copy_row));
         }
         let Query::Point(point_key) = query else {
             unreachable!("a point scan")

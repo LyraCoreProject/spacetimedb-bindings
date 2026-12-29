@@ -242,12 +242,15 @@ impl<T: Table> Erased for Relation<T> {
 pub struct Store {
     tables: Vec<Option<Box<dyn Erased>>>,
     touched: Vec<usize>,
+    /// Tables that a read found empty, saved ones too. A write, a commit and an undo end that.
+    pub empty: Vec<bool>,
 }
 
 impl Store {
     pub fn mount<T: Table>(&mut self, id: usize) {
         if id >= self.tables.len() {
             self.tables.resize_with(id + 1, || None);
+            self.empty.resize(id + 1, false);
         }
         assert!(self.tables[id].is_none(), "duplicate live table number");
         self.tables[id] = Some(Box::new(Relation::<T>::new()));
@@ -268,6 +271,7 @@ impl Store {
 
     #[inline]
     pub fn table_mut<T: Table>(&mut self, id: usize) -> &mut Relation<T> {
+        self.empty[id] = false;
         let table: &mut dyn Any = self.tables[id]
             .as_deref_mut()
             .expect("unbound table handle");
@@ -304,6 +308,7 @@ impl Store {
             .get_mut(id)
             .and_then(Option::as_deref_mut)
             .ok_or(Errno::NO_SUCH_TABLE)?;
+        self.empty[id] = false;
         if !self.touched.contains(&id) {
             self.touched.push(id);
         }
@@ -341,15 +346,18 @@ impl Store {
         if !self.touched.is_empty() {
             return Err(Errno::HOST_CALL_FAILURE);
         }
-        self.tables
+        let table = self
+            .tables
             .get_mut(id)
             .and_then(Option::as_deref_mut)
-            .ok_or(Errno::NO_SUCH_TABLE)?
-            .import(bytes)
+            .ok_or(Errno::NO_SUCH_TABLE)?;
+        self.empty[id] = false;
+        table.import(bytes)
     }
 
     fn end(&mut self, commit: bool) {
         for id in self.touched.drain(..) {
+            self.empty[id] = false;
             self.tables[id].as_deref_mut().unwrap().finish(commit);
         }
     }

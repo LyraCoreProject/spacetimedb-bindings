@@ -814,6 +814,9 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.backend, TableHandleBackend::Host) {
+            if handles::known_empty::<Tbl>() {
+                return None;
+            }
             return handles::find_shared::<Tbl>(Col::ORDINAL, col_val.borrow());
         }
         self.find(col_val).map(Rc::new)
@@ -826,6 +829,10 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     /// or `false` if no such row was present.
     #[inline]
     pub fn delete(&self, col_val: impl Borrow<Col::ColType>) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) && handles::known_empty::<Tbl>() {
+            return false;
+        }
         self._delete(col_val.borrow()).0
     }
 
@@ -931,6 +938,9 @@ fn find<Tbl: Table, Col: Index + Column<Table = Tbl>>(
 ) -> Option<Tbl::Row> {
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(backend, TableHandleBackend::Host) {
+        if handles::known_empty::<Tbl>() {
+            return None;
+        }
         return handles::find::<Tbl>(Col::ORDINAL, col_val);
     }
 
@@ -1173,6 +1183,9 @@ impl<Tbl: Table, IndexType, Idx: IndexIsPointed> PointIndex<Tbl, IndexType, Idx>
     {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.backend, TableHandleBackend::Host) {
+            if handles::known_empty::<Tbl>() {
+                return 0;
+            }
             return point.with_point_arg(|key| handles::remove::<Tbl>(Idx::ORDINAL, key, None));
         }
 
@@ -1208,6 +1221,9 @@ where
 {
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(backend, TableHandleBackend::Host) {
+        if handles::known_empty::<Tbl>() {
+            return handles::no_rows::<Tbl>();
+        }
         return point.with_point_arg(|key| handles::scan::<Tbl>(Idx::ORDINAL, key, None));
     }
 
@@ -1521,6 +1537,9 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
     {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.backend, TableHandleBackend::Host) {
+            if handles::known_empty::<Tbl>() {
+                return 0;
+            }
             return if const { is_point_scan::<Idx, B, _, _>() } {
                 b.with_point_arg(|key| handles::remove::<Tbl>(Idx::ORDINAL, key, None))
             } else {
@@ -1573,6 +1592,9 @@ where
 {
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(backend, TableHandleBackend::Host) {
+        if handles::known_empty::<Tbl>() {
+            return handles::no_rows::<Tbl>();
+        }
         return if const { is_point_scan::<Idx, B, _, _>() } {
             b.with_point_arg(|key| handles::scan::<Tbl>(Idx::ORDINAL, key, None))
         } else {

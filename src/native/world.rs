@@ -3,6 +3,7 @@ use super::live::{Change, Mutation, Query, Store};
 use super::{Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
+use smallvec::{SmallVec, smallvec};
 use spacetimedb_lib::db::raw_def::v9::RawIndexAlgorithm;
 use spacetimedb_lib::{AlgebraicType, RawModuleDef};
 use std::cell::{Cell, RefCell};
@@ -13,7 +14,7 @@ pub static RULES: abi::Rules = rules::<World>();
 
 pub(super) struct Index {
     pub id: u32,
-    pub types: Vec<AlgebraicType>,
+    pub types: SmallVec<[AlgebraicType; 3]>,
 }
 
 pub(super) struct Bound {
@@ -30,6 +31,8 @@ pub(super) struct World {
     pub slots: HashMap<u32, usize>,
     pub store: Store,
     pub held_bytes: usize,
+    /// The outside writes that `store.empty` knows.
+    empty_at: u64,
     edited: Vec<usize>,
     identity: Identity,
 }
@@ -64,6 +67,7 @@ impl Active<'_> {
         if !self.world.edited(slot) {
             self.world.edited.push(slot);
         }
+        self.world.store.empty[slot] = false;
         let bound = &mut self.world.tables[slot];
         bound.edits += 1;
         self.ctx.edit(bound.id, kind, scan, row)
@@ -144,6 +148,15 @@ impl World {
             }
     }
 
+    #[inline]
+    pub fn known_empty(&mut self, slot: usize) -> bool {
+        if self.empty_at != outside_writes() {
+            self.empty_at = outside_writes();
+            self.store.empty.fill(false);
+        }
+        self.store.empty[slot]
+    }
+
     /// Whether this call wrote to a saved table.
     pub fn edited(&self, slot: usize) -> bool {
         self.edited.contains(&slot)
@@ -152,6 +165,7 @@ impl World {
     /// The engine can change the order of rows at a commit, and an undo restores them.
     fn end_edits(&mut self) {
         for slot in self.edited.drain(..) {
+            self.store.empty[slot] = false;
             let bound = &mut self.tables[slot];
             bound.edits += 1;
             if let Some(held) = &mut bound.held {
@@ -246,7 +260,7 @@ impl Module for World {
                     RawIndexAlgorithm::BTree { columns } | RawIndexAlgorithm::Hash { columns } => {
                         columns.iter().map(ty).collect()
                     }
-                    RawIndexAlgorithm::Direct { column } => vec![ty(*column)],
+                    RawIndexAlgorithm::Direct { column } => smallvec![ty(*column)],
                     _ => return Err(abi::FAILURE),
                 };
                 indexes.push(Index { id, types });
@@ -264,12 +278,14 @@ impl Module for World {
         if !names.is_empty() || !ids.is_empty() {
             return Err(abi::FAILURE);
         }
+        store.empty.resize(tables.len(), false);
         crate::logger::__preinit__15_init_log();
         Ok(Self {
             tables,
             slots,
             store,
             held_bytes: 0,
+            empty_at: outside_writes(),
             edited: Vec::new(),
             identity: Identity::from_byte_array(identity),
         })
