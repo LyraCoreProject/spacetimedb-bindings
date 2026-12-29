@@ -1,9 +1,11 @@
-use super::live::{self, Key};
+use super::held::{self, Answer};
+use super::live::{self, Key, Query};
 use super::world::{Active, Bound, with};
 use super::{Row, Scan, abi};
 use crate::rt::registry::Registry;
-use crate::table::{IndexId, Rows};
+use crate::table::{IndexId, RowSource, Rows};
 use crate::{Errno, IterBuf, Serialize, Table, TableId};
+use std::rc::Rc;
 
 fn errno(status: abi::Status) -> Errno {
     match status {
@@ -40,16 +42,21 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
         if bound.live {
             a.world.store.clear(slot)
         } else {
-            a.ctx
-                .edit(bound.id, abi::CLEAR, Scan::All, &[])
-                .map(|r| r.0)
-                .map_err(errno)
+            let count = a.edit(slot, abi::CLEAR, Scan::All, &[]).map(|r| r.0).map_err(errno);
+            if let Some(held) = &mut a.world.tables[slot].held {
+                held.clear(true);
+            }
+            count
         }
     })
 }
 
 pub fn count_table<T: Table>() -> Result<u64, Errno> {
     with(|a| count_slot(a, T::slot()))
+}
+
+pub fn revision<T: Table>() -> u64 {
+    with(|a| a.world.revision::<T>())
 }
 
 pub fn count(id: TableId) -> Result<u64, Errno> {
@@ -81,32 +88,37 @@ fn saved<T: Table>(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<T::Row>
         .expect("saved table scan failed")
 }
 
+/// Rows of a saved table with this key in full.
+fn point<T: Table>(a: &mut Active<'_>, index: usize, key: Key, bytes: &[u8]) -> Answer<T::Row> {
+    held::answer::<T>(a, index, key, |a| {
+        let bound = &a.world.tables[T::slot()];
+        let index = bound.indexes[index].id;
+        let size = std::cell::Cell::new(0);
+        let decode = |row: Row<'_>| {
+            if let Row::Bsatn(bytes) = &row {
+                size.set(size.get() + bytes.len());
+            }
+            decode_saved::<T>(row)
+        };
+        let scan = Scan::Point { index, key: bytes };
+        let rows = a.ctx.scan(bound.id, scan, T::PAGE, decode);
+        (rows.expect("saved table lookup failed"), size.get())
+    })
+}
+
 pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
+    find_shared::<T>(index, key).map(|row| T::copy_row(&row))
+}
+
+pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T::Row>> {
     with(|a| {
         let slot = T::slot();
-        let bound = &a.world.tables[slot];
-        if bound.live {
-            a.world
-                .store
-                .table::<T>(slot)
-                .find(index, &Key::from(key))
-                .unwrap()
-                .map(|row| T::copy_row(row))
+        let number = Key::from(key);
+        if a.world.tables[slot].live {
+            a.world.store.table::<T>(slot).find(index, &number).unwrap().cloned()
         } else {
             let bytes = IterBuf::serialize(key).unwrap();
-            let scan = Scan::Point {
-                index: bound.indexes[index].id,
-                key: &bytes,
-            };
-            // A unique lookup has at most one row. Decode it into the result directly.
-            let mut found = None;
-            a.ctx
-                .visit_rows(bound.id, scan, T::PAGE, |row| {
-                    found = Some(decode_saved::<T>(row)?);
-                    Ok(())
-                })
-                .expect("saved table lookup failed");
-            found
+            point::<T>(a, index, number, &bytes).first().cloned()
         }
     })
 }
@@ -116,9 +128,9 @@ pub fn all<T: Table>() -> Rows<T::Row> {
         let slot = T::slot();
         let bound = &a.world.tables[slot];
         if bound.live {
-            Rows::Live(a.world.store.table::<T>(slot).iter(), T::copy_row)
+            Rows(RowSource::Live(a.world.store.table::<T>(slot).iter(), T::copy_row))
         } else {
-            Rows::Saved(saved::<T>(a, bound, Scan::All).into_iter())
+            Rows(RowSource::Saved(saved::<T>(a, bound, Scan::All).into_iter()))
         }
     })
 }
@@ -144,12 +156,20 @@ pub fn scan<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> Rows<T::Row> {
         let bound = &a.world.tables[slot];
         let index = &bound.indexes[n];
         let scan = request(index.id, key, range);
-        if bound.live {
-            let query = index.query(scan).expect("invalid index key");
-            Rows::Live(a.world.store.table::<T>(slot).scan(n, query).unwrap(), T::copy_row)
-        } else {
-            Rows::Saved(saved::<T>(a, bound, scan).into_iter())
+        if !bound.live && range.is_some() {
+            return Rows(RowSource::Saved(saved::<T>(a, bound, scan).into_iter()));
         }
+        let query = index.query(scan).expect("invalid index key");
+        if bound.live {
+            return Rows(RowSource::Live(
+                a.world.store.table::<T>(slot).scan(n, query).unwrap(),
+                T::copy_row,
+            ));
+        }
+        let Query::Point(point_key) = query else {
+            unreachable!("a point scan")
+        };
+        Rows(RowSource::Held(point::<T>(a, n, point_key, key), 0, T::copy_row))
     })
 }
 
@@ -163,7 +183,11 @@ pub fn remove<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
             let query = index.query(scan).expect("invalid index key");
             a.world.store.table_mut::<T>(slot).delete_scan(n, query).unwrap()
         } else {
-            a.ctx.edit(bound.id, abi::DELETE_SCAN, scan, &[]).unwrap().0
+            if held::any::<T>(a) {
+                let rows = saved::<T>(a, bound, request(index.id, key, range));
+                held::changed::<T>(a, &rows);
+            }
+            a.edit(slot, abi::DELETE_SCAN, scan, &[]).unwrap().0
         }
     })
 }
@@ -176,7 +200,8 @@ pub fn delete<T: Table>(row: &T::Row) -> bool {
             a.world.store.table_mut::<T>(slot).delete(row)
         } else {
             let bytes = IterBuf::serialize(row).unwrap();
-            a.ctx.edit(bound.id, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0
+            held::changed::<T>(a, [row]);
+            a.edit(slot, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0
         }
     })
 }
@@ -205,8 +230,15 @@ pub fn write<T: Table>(mut row: T::Row, index: Option<usize>) -> Result<T::Row, 
                 None => (abi::INSERT, Scan::All),
             };
             let bytes = IterBuf::serialize(&row).unwrap();
-            let (_, generated) = a.ctx.edit(bound.id, kind, scan, &bytes).map_err(errno)?;
+            if let Some(n) = index.filter(|_| held::any::<T>(a)) {
+                let key = T::key(&row, n);
+                let key_bytes = IterBuf::serialize(&key.scalar()).unwrap();
+                let old = point::<T>(a, n, key, &key_bytes);
+                held::changed::<T>(a, old.iter().map(|row| &**row));
+            }
+            let (_, generated) = a.edit(slot, kind, scan, &bytes).map_err(errno)?;
             T::integrate_generated_columns(&mut row, &generated);
+            held::changed::<T>(a, [&row]);
             Ok(row)
         }
     })

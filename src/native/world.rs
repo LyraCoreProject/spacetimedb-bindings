@@ -1,10 +1,11 @@
+use super::held::Held;
 use super::live::{Change, Mutation, Query, Store};
 use super::{Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
 use spacetimedb_lib::db::raw_def::v9::RawIndexAlgorithm;
 use spacetimedb_lib::{AlgebraicType, RawModuleDef};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ptr;
 
@@ -19,12 +20,17 @@ pub(super) struct Bound {
     pub id: Table,
     pub live: bool,
     pub indexes: Vec<Index>,
+    /// Counts the edits of a saved table by this Module, and the end of each call that made one.
+    pub edits: u64,
+    pub held: Option<Box<dyn Held>>,
 }
 
 pub(super) struct World {
     pub tables: Vec<Bound>,
     pub slots: HashMap<u32, usize>,
     pub store: Store,
+    pub held_bytes: usize,
+    edited: Vec<usize>,
     identity: Identity,
 }
 
@@ -35,9 +41,34 @@ pub(super) struct Active<'a> {
 
 thread_local! {
     static ACTIVE: RefCell<*mut ()> = const { RefCell::new(ptr::null_mut()) };
+    static OUTSIDE_WRITES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Moves every table revision. For a write that this Module did not make.
+pub fn outside_write() {
+    OUTSIDE_WRITES.set(OUTSIDE_WRITES.get() + 1);
+}
+
+pub(super) fn outside_writes() -> u64 {
+    OUTSIDE_WRITES.get()
 }
 
 impl Active<'_> {
+    pub fn edit(
+        &mut self,
+        slot: usize,
+        kind: u32,
+        scan: Scan<'_>,
+        row: &[u8],
+    ) -> Result<(u64, Vec<u8>), abi::Status> {
+        if !self.world.edited(slot) {
+            self.world.edited.push(slot);
+        }
+        let bound = &mut self.world.tables[slot];
+        bound.edits += 1;
+        self.ctx.edit(bound.id, kind, scan, row)
+    }
+
     fn enter<R>(&mut self, f: impl FnOnce() -> R) -> R {
         struct Exit;
         impl Drop for Exit {
@@ -102,6 +133,33 @@ fn status(err: Errno) -> abi::Status {
 }
 
 impl World {
+    pub fn revision<T: crate::Table>(&self) -> u64 {
+        let slot = T::slot();
+        let bound = &self.tables[slot];
+        outside_writes()
+            + if bound.live {
+                self.store.table::<T>(slot).revision()
+            } else {
+                bound.edits
+            }
+    }
+
+    /// Whether this call wrote to a saved table.
+    pub fn edited(&self, slot: usize) -> bool {
+        self.edited.contains(&slot)
+    }
+
+    /// The engine can change the order of rows at a commit, and an undo restores them.
+    fn end_edits(&mut self) {
+        for slot in self.edited.drain(..) {
+            let bound = &mut self.tables[slot];
+            bound.edits += 1;
+            if let Some(held) = &mut bound.held {
+                held.end_call();
+            }
+        }
+    }
+
     fn live(&self, id: u32) -> Result<usize, abi::Status> {
         self.slots
             .get(&id)
@@ -199,6 +257,8 @@ impl Module for World {
                 id,
                 live: table.live,
                 indexes,
+                edits: 0,
+                held: None,
             });
         }
         if !names.is_empty() || !ids.is_empty() {
@@ -209,6 +269,8 @@ impl Module for World {
             tables,
             slots,
             store,
+            held_bytes: 0,
+            edited: Vec::new(),
             identity: Identity::from_byte_array(identity),
         })
     }
@@ -257,9 +319,11 @@ impl Module for World {
 
     fn finish(&mut self) {
         self.store.finish();
+        self.end_edits();
     }
     fn undo(&mut self) {
         self.store.undo();
+        self.end_edits();
     }
 
     fn import<'a>(&mut self, id: Table, mut rows: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
