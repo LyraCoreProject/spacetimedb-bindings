@@ -1428,6 +1428,11 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
                         <#ty>::from_le_bytes(bytes.get(offset..offset + size_of::<#ty>())?.try_into().ok()?)
                     }
                 }
+                "Timestamp" => quote! {
+                    <#ty>::from_micros_since_unix_epoch(i64::from_le_bytes(
+                        bytes.get(offset..offset + size_of::<i64>())?.try_into().ok()?,
+                    ))
+                },
                 _ => return None,
             };
             Some(quote!(#field: { let offset = usize::from(*offsets.get(#i)?); #read }))
