@@ -1,3 +1,10 @@
+> **LyraCore fork.** This is the `spacetimedb` crate 2.14.0 from crates.io, by Clockwork Labs
+> ([clockworklabs/SpacetimeDB](https://github.com/clockworklabs/SpacetimeDB), `crates/bindings`), with two changes.
+> First, a row is decoded from the slice of the buffer that is left, instead of through a reader that copies each
+> field on its own. Second, a Module instance asks the host for each table id once, as SpacetimeDB does itself after
+> 2.14; upstream calls the method `table_id_of`. No row format and no schema changes. Each change is one commit on
+> top of the unchanged import. LyraCore pins this fork in its root `Cargo.toml`. The license is unchanged: Apache-2.0.
+
 # SpacetimeDB Rust Module Library
 
 <!-- n.b. This file is used as the top-level library documentation in `src/lib.rs`.
