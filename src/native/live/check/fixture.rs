@@ -52,38 +52,45 @@ impl<const EVENT: bool> TableInternal for Handle<EVENT> {
 }
 
 impl<const EVENT: bool> spacetimedb::rt::ExplicitNames for Handle<EVENT> {}
-impl<const EVENT: bool> Table for Handle<EVENT> {
-    type Row = Row;
-    type UniqueConstraintViolation = UniqueConstraintViolation;
-    type AutoIncOverflow = AutoIncOverflow;
+macro_rules! handle {
+    ($event:literal) => {
+        impl Table for Handle<$event> {
+            type Row = Row;
+            type UniqueConstraintViolation = UniqueConstraintViolation;
+            type AutoIncOverflow = AutoIncOverflow;
 
-    fn integrate_generated_columns(_: &mut Row, _: &[u8]) {
-        unreachable!()
-    }
-}
-
-impl<const EVENT: bool> LiveTable for Handle<EVENT> {
-    fn key(row: &Row, index: usize) -> Key {
-        match index {
-            0 => Key::from(&row.guid),
-            1 => Key::from(&row.alias),
-            2 => Key::tuple([Key::from(&row.area), Key::from(&row.cell)]),
-            3 => Key::from(&row.area),
-            _ => unreachable!(),
+            fn integrate_generated_columns(_: &mut Row, _: &[u8]) {
+                unreachable!()
+            }
         }
-    }
 
-    fn copy_row(row: &Row) -> Row {
-        row.clone()
-    }
+        impl LiveTable for Handle<$event> {
+            fn key(row: &Row, index: usize) -> Key {
+                match index {
+                    0 => Key::from(&row.guid),
+                    1 => Key::from(&row.alias),
+                    2 => Key::tuple([Key::from(&row.area), Key::from(&row.cell)]),
+                    3 => Key::from(&row.area),
+                    _ => unreachable!(),
+                }
+            }
 
-    fn generate(
-        row: &mut Row,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<(), Errno> {
-        generate(&mut row.guid, 0, next)
-    }
+            fn copy_row(row: &Row) -> Row {
+                row.clone()
+            }
+
+            fn generate(
+                row: &mut Row,
+                next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
+            ) -> Result<(), Errno> {
+                generate(&mut row.guid, 0, next)
+            }
+        }
+    };
 }
+
+handle!(false);
+handle!(true);
 
 pub type Rows = Handle<false>;
 

@@ -75,13 +75,12 @@ fn read(row: RowRef<'_>) -> Row {
     decode(&row.to_bsatn_vec().unwrap()).unwrap()
 }
 
-fn sorted(rows: impl Iterator<Item = Row>) -> Vec<Row> {
-    let mut rows = rows.collect::<Vec<_>>();
-    rows.sort();
-    rows
-}
-
-fn verify(tx: &MutTxId, store: &Store, rows: TableId, events: TableId) {
+fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
+    let Ids {
+        table: rows,
+        events,
+        ..
+    } = ids;
     let live = store.table::<Rows>(0);
     assert_eq!(tx.table_row_count(rows).unwrap(), live.count());
     assert_eq!(store.count(0).unwrap(), live.count());
@@ -95,6 +94,17 @@ fn verify(tx: &MutTxId, store: &Store, rows: TableId, events: TableId) {
         .map(|r| (r.area, r.cell))
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(store.distinct(0, 2).unwrap(), positions.len() as u64);
+    // Observe the equal-key order after every write, rollback and commit.
+    for area in 0..3u8 {
+        let expected = tx
+            .index_scan_point(ids.area, &[area])
+            .unwrap()
+            .2
+            .map(read)
+            .collect::<Vec<_>>();
+        let actual = live.scan(3, Query::Point(Key::from(&area))).unwrap();
+        assert_eq!(expected, actual.map(|r| (*r).clone()).collect::<Vec<_>>());
+    }
     for row in expected {
         assert_eq!(**live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
         assert_eq!(
@@ -135,6 +145,7 @@ struct Ids {
     events: TableId,
     guid: IndexId,
     position: IndexId,
+    area: IndexId,
 }
 
 struct Random(u64);
@@ -252,7 +263,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 .map(read);
             let point = Key::tuple([Key::from(&row.area), Key::from(&row.cell)]);
             let native = live.scan(2, Query::Point(point)).unwrap();
-            assert_eq!(sorted(engine), sorted(native.map(|r| (*r).clone())));
+            assert!(engine.eq(native.map(|r| (*r).clone())));
         }
         12 | 13 => {
             let lo = match rng.draw(3) {
@@ -273,8 +284,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
             );
             let engine = range(tx, ids.position, row.area, lo, hi);
             let snapshot = live.scan(2, query.clone()).unwrap();
-            let mut expected = engine.iter().copied().map(read).collect::<Vec<_>>();
-            let expected_keys = expected.iter().map(|r| r.cell).collect::<Vec<_>>();
+            let expected = engine.iter().copied().map(read).collect::<Vec<_>>();
             if op == 13 {
                 let pointers = engine.into_iter().map(|r| r.pointer()).collect::<Vec<_>>();
                 assert_eq!(
@@ -282,13 +292,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                     live.delete_scan(2, query).unwrap()
                 );
             }
-            let mut actual = snapshot.map(|r| (*r).clone()).collect::<Vec<_>>();
-            assert_eq!(
-                expected_keys,
-                actual.iter().map(|r| r.cell).collect::<Vec<_>>()
-            );
-            expected.sort();
-            actual.sort();
+            let actual = snapshot.map(|r| (*r).clone()).collect::<Vec<_>>();
             assert_eq!(expected, actual);
         }
         14 => assert_eq!(tx.clear_table(ids.table).unwrap(), store.clear(0).unwrap()),
@@ -335,6 +339,7 @@ fn main() {
         events,
         guid: index("volatile_rows_i0"),
         position: index("volatile_rows_i2"),
+        area: index("volatile_rows_i3"),
     };
     let _ = db.rollback_mut_tx(tx);
     let mut store = Store::default();
@@ -348,10 +353,10 @@ fn main() {
         for call in 0..4 {
             let mut tx = begin(&db);
             let before = snapshot(&store);
-            verify(&tx, &store, table, events);
+            verify(&tx, &store, ids);
             for _ in 0..24 {
                 step(&db, &mut tx, ids, &mut store, &mut rng);
-                verify(&tx, &store, table, events);
+                verify(&tx, &store, ids);
             }
             if call == 1 || call == 2 {
                 if call == 2 {

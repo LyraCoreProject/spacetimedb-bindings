@@ -24,55 +24,52 @@ impl<R> Posting<R> {
         }
     }
 
-    fn add(&mut self, entry: Entry<R>, hint: &mut u16) {
-        match self {
-            Self::One(old) => {
-                let mut both = vec![old.clone(), entry];
-                *hint = u16::from(both[0].0 < both[1].0);
-                if *hint == 0 {
-                    both.swap(0, 1);
-                }
-                *self = Self::Many(Rc::new(both));
-            }
-            Self::Many(rows) => {
-                let rows = Rc::make_mut(rows);
-                let i = rows.partition_point(|e| e.0 < entry.0);
-                *hint = i as u16;
-                rows.insert(i, entry);
-            }
+    fn prepare(&mut self, extra: usize) {
+        if let Self::One(entry) = self {
+            *self = Self::Many(Rc::new(vec![entry.clone()]));
+        }
+        if let Self::Many(rows) = self {
+            Rc::make_mut(rows).reserve(extra);
+        }
+    }
+}
+
+/// Unique indexes are edited in place. A non-unique index has two observable
+/// orders, the current insert table and the committed rows still visible.
+#[derive(Clone, Copy)]
+pub(super) enum Layer {
+    Committed(usize),
+    Inserted(usize),
+    Undo,
+}
+
+struct Changes<R> {
+    deletes: SmallVec<[(usize, Slot); 2]>,
+    inserts: SmallVec<[(usize, Entry<R>); 2]>,
+}
+
+impl<R> Changes<R> {
+    fn new() -> Self {
+        Self {
+            deletes: SmallVec::new(),
+            inserts: SmallVec::new(),
         }
     }
 
-    fn replace(&mut self, slot: Slot, row: &Rc<R>, hint: &mut u16) {
-        let old = match self {
-            Self::One(old) => old,
-            Self::Many(rows) => {
-                let mut i = usize::from(*hint);
-                if rows.get(i).is_none_or(|e| e.0 != slot) {
-                    i = rows.binary_search_by_key(&slot, |e| e.0).unwrap();
-                    *hint = i as u16;
-                }
-                &mut Rc::make_mut(rows)[i]
+    fn apply(&mut self, rows: &mut Vec<Entry<R>>) {
+        // Locking merges the delete bitmap and then the insert table in physical order.
+        if rows.len() == self.deletes.len() {
+            rows.clear();
+        } else {
+            self.deletes.sort_unstable();
+            for &(_, slot) in &self.deletes {
+                let i = rows.iter().position(|e| e.0 == slot).unwrap();
+                rows.swap_remove(i);
             }
-        };
-        old.1 = row.clone();
-    }
-
-    fn remove(&mut self, slot: Slot) -> bool {
-        match self {
-            Self::One(e) => {
-                debug_assert_eq!(e.0, slot);
-                true
-            }
-            Self::Many(rows) => {
-                let rows = Rc::make_mut(rows);
-                let i = rows.binary_search_by_key(&slot, |e| e.0).unwrap();
-                rows.remove(i);
-                if rows.len() == 1 {
-                    *self = Self::One(rows.pop().unwrap());
-                }
-                false
-            }
+        }
+        self.inserts.sort_unstable_by_key(|e| e.0);
+        for (_, entry) in self.inserts.drain(..) {
+            rows.push(entry);
         }
     }
 }
@@ -168,6 +165,7 @@ pub(super) struct Index<R> {
     ordered: OnceCell<BTreeSet<u64>>,
     postings: FxHashMap<Key, Posting<R>>,
     sorted: OnceCell<BTreeSet<Key>>,
+    edits: FxHashMap<Key, Changes<R>>,
 }
 
 impl<R> Index<R> {
@@ -184,11 +182,20 @@ impl<R> Index<R> {
             numbers: FxHashMap::default(),
             postings: FxHashMap::default(),
             sorted: OnceCell::new(),
+            edits: FxHashMap::default(),
         }
     }
 
     pub fn distinct(&self) -> usize {
-        self.numbers.len() + self.postings.len()
+        let empty = self
+            .edits
+            .iter()
+            .filter(|(key, edits)| {
+                edits.inserts.is_empty()
+                    && edits.deletes.len() == self.postings[*key].entries().len()
+            })
+            .count();
+        self.numbers.len() + self.postings.len() - empty
     }
 
     #[inline]
@@ -202,7 +209,7 @@ impl<R> Index<R> {
         }
     }
 
-    pub fn insert(&mut self, key: Key, slot: Slot, row: &Rc<R>, hint: &mut u16) {
+    pub fn insert(&mut self, key: Key, slot: Slot, row: &Rc<R>, layer: Layer) {
         if self.unique
             && let Some(id) = key.number()
         {
@@ -210,18 +217,37 @@ impl<R> Index<R> {
             if let Some(keys) = self.ordered.get_mut() {
                 keys.insert(id);
             }
-        } else {
+        } else if self.unique {
             if let Some(keys) = self.sorted.get_mut() {
                 keys.insert(key.clone());
             }
-            self.postings
-                .entry(key)
-                .and_modify(|p| p.add((slot, row.clone()), hint))
-                .or_insert_with(|| Posting::One((slot, row.clone())));
+            self.postings.insert(key, Posting::One((slot, row.clone())));
+        } else {
+            match layer {
+                Layer::Undo => {}
+                Layer::Committed(_) => {
+                    // Reinserting the original bytes cancels a committed delete.
+                    let deleted = &mut self.edits.get_mut(&key).unwrap().deletes;
+                    let i = deleted.iter().position(|e| e.1 == slot).unwrap();
+                    deleted.swap_remove(i);
+                }
+                Layer::Inserted(pos) => {
+                    let changes = self.edits.entry(key.clone()).or_insert_with(Changes::new);
+                    changes.inserts.push((pos, (slot, row.clone())));
+                    if let Some(keys) = self.sorted.get_mut() {
+                        keys.insert(key.clone());
+                    }
+                    // Reserve now. No allocation or snapshot detachment is safe after commit.
+                    self.postings
+                        .entry(key)
+                        .or_insert_with(|| Posting::Many(Rc::new(Vec::new())))
+                        .prepare(changes.inserts.len());
+                }
+            }
         }
     }
 
-    pub fn remove(&mut self, key: &Key, slot: Slot) {
+    pub fn remove(&mut self, key: &Key, slot: Slot, layer: Layer) {
         if self.unique
             && let Some(id) = key.number()
         {
@@ -229,21 +255,78 @@ impl<R> Index<R> {
             if let Some(keys) = self.ordered.get_mut() {
                 keys.remove(&id);
             }
-        } else if self.postings.get_mut(key).unwrap().remove(slot) {
+        } else if self.unique {
             self.postings.remove(key);
             if let Some(keys) = self.sorted.get_mut() {
                 keys.remove(key);
             }
+        } else {
+            match layer {
+                Layer::Undo => {}
+                Layer::Committed(pos) => {
+                    let changes = self.edits.entry(key.clone()).or_insert_with(Changes::new);
+                    changes.deletes.push((pos, slot));
+                    self.postings.get_mut(key).unwrap().prepare(0);
+                }
+                Layer::Inserted(_) => {
+                    let inserted = &mut self.edits.get_mut(key).unwrap().inserts;
+                    let i = inserted.iter().position(|e| e.1.0 == slot).unwrap();
+                    inserted.swap_remove(i);
+                }
+            }
         }
     }
 
-    pub fn replace(&mut self, key: &Key, slot: Slot, row: &Rc<R>, hint: &mut u16) {
-        if self.unique
-            && let Some(id) = key.number()
-        {
+    pub fn replace(&mut self, key: Key, slot: Slot, row: &Rc<R>, old: Layer, new: Layer) {
+        if !self.unique {
+            self.remove(&key, slot, old);
+            self.insert(key, slot, row, new);
+        } else if let Some(id) = key.number() {
             self.numbers.get_mut(&id).unwrap().1 = row.clone();
         } else {
-            self.postings.get_mut(key).unwrap().replace(slot, row, hint);
+            *self.postings.get_mut(&key).unwrap() = Posting::One((slot, row.clone()));
+        }
+    }
+
+    pub fn finish(&mut self, commit: bool) {
+        for (key, mut changes) in self.edits.drain() {
+            let posting = self.postings.get_mut(&key).unwrap();
+            let Posting::Many(entries) = posting else {
+                unreachable!()
+            };
+            let rows = Rc::get_mut(entries).unwrap();
+            if commit {
+                changes.apply(rows);
+            }
+            match rows.len() {
+                0 => {
+                    self.postings.remove(&key);
+                    if let Some(keys) = self.sorted.get_mut() {
+                        keys.remove(&key);
+                    }
+                }
+                1 => *posting = Posting::One(rows.pop().unwrap()),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect(
+        &self,
+        rows: &mut Scan<R>,
+        key: &Key,
+        posting: &Posting<R>,
+        visible: &impl Fn(Slot) -> bool,
+    ) {
+        if let Some(changes) = self.edits.get(key) {
+            for (_, entry) in &changes.inserts {
+                rows.single(entry.clone());
+            }
+            for entry in posting.entries().iter().filter(|e| visible(e.0)) {
+                rows.single(entry.clone());
+            }
+        } else {
+            rows.push(posting);
         }
     }
 
@@ -252,9 +335,10 @@ impl<R> Index<R> {
         self.numbers.clear();
         self.sorted.take();
         self.postings.clear();
+        self.edits.clear();
     }
 
-    pub fn scan(&self, query: Query) -> Result<Scan<R>, Errno> {
+    pub fn scan(&self, query: Query, visible: impl Fn(Slot) -> bool) -> Result<Scan<R>, Errno> {
         let mut rows = Scan::new();
         match query {
             Query::Point(key) if self.unique => {
@@ -264,7 +348,7 @@ impl<R> Index<R> {
             }
             Query::Point(key) => {
                 if let Some(p) = self.postings.get(&key) {
-                    rows.push(p);
+                    self.collect(&mut rows, &key, p, &visible);
                 }
             }
             Query::Range(mut lo, mut hi) => {
@@ -294,7 +378,7 @@ impl<R> Index<R> {
                 }
                 if !empty(&lo, &hi) {
                     for key in keys.range((lo, hi)) {
-                        rows.push(&self.postings[key]);
+                        self.collect(&mut rows, key, &self.postings[key], &visible);
                     }
                 }
             }

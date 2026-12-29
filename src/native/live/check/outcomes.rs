@@ -144,7 +144,22 @@ pub fn snapshots() {
     let mut copy = world();
     store.export(0, &mut |bytes| copy.import(0, bytes)).unwrap();
     assert!(copy.touched().is_empty());
-    assert_eq!(snapshot(&store), snapshot(&copy));
+    // Import rebuilds equal-key groups in the physical order of the export.
+    let rows = store
+        .table::<Rows>(0)
+        .iter()
+        .map(|r| (*r).clone())
+        .collect::<Vec<_>>();
+    assert!(
+        copy.table::<Rows>(0)
+            .iter()
+            .map(|r| (*r).clone())
+            .eq(rows.iter().cloned())
+    );
+    let mut rebuilt = snapshot(&store);
+    rebuilt[2] = rows.clone();
+    rebuilt[3] = rows;
+    assert_eq!(rebuilt, snapshot(&copy));
     assert!(copy.import(0, &[]).is_err());
     let mut malformed = spacetimedb::sats::bsatn::to_vec(&row(42)).unwrap();
     malformed.push(0);
