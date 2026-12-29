@@ -3,14 +3,15 @@
 //! An answer ends when this Module writes a row with its key, at the end of that call, when somebody
 //! else writes to the Shard, or with a reload, which starts a new `World`.
 use super::live::{AnyRow, Key};
-use super::world::{Active, outside_writes};
+use super::world::{Active, Bound, outside_writes};
 use rustc_hash::FxHashMap;
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub type Answer = Rc<[AnyRow]>;
 
-/// Bounds the memory of all tables together. A Shard with more hot rows than this starts over.
+/// Bounds the memory of all tables together.
 const BYTES: usize = 64 << 20;
 /// The key, the map slot and the counts of one answer. Each row adds its own.
 const OVERHEAD: usize = 96;
@@ -19,12 +20,51 @@ const BLOB: usize = 2_048;
 /// A call that changes more keys than this drops every answer at its end.
 const CHANGED: usize = 1_024;
 
+thread_local! {
+    static LIMIT_DROPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many tables lost their answers to the limit since the Host last asked.
+#[unsafe(no_mangle)]
+extern "C" fn lyracore_limit_drops_v1() -> u64 {
+    LIMIT_DROPS.take()
+}
+
+type AnswerKey = (usize, Key);
+
+/// Answers, and the memory of each one and of all.
+#[derive(Default)]
+struct Kept {
+    rows: FxHashMap<AnswerKey, (Answer, usize)>,
+    bytes: usize,
+}
+
+impl Kept {
+    fn insert(&mut self, key: AnswerKey, rows: Answer, bytes: usize) {
+        self.bytes += bytes;
+        if let Some((_, old)) = self.rows.insert(key, (rows, bytes)) {
+            self.bytes -= old;
+        }
+    }
+
+    fn remove(&mut self, key: &AnswerKey) {
+        if let Some((_, bytes)) = self.rows.remove(key) {
+            self.bytes -= bytes;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.bytes = 0;
+    }
+}
+
 /// The answers of one table.
 pub struct Answers {
     outside: u64,
-    rows: FxHashMap<(usize, Key), Answer>,
+    kept: Kept,
     /// Keys that this call wrote. A commit can move their rows, and an undo restores them.
-    changed: Vec<(usize, Key)>,
+    changed: Vec<AnswerKey>,
     clear_at_end: bool,
 }
 
@@ -33,7 +73,7 @@ impl Answers {
     fn new(edited: bool) -> Self {
         Self {
             outside: outside_writes(),
-            rows: FxHashMap::default(),
+            kept: Kept::default(),
             changed: Vec::new(),
             clear_at_end: edited,
         }
@@ -41,17 +81,43 @@ impl Answers {
 
     pub fn end_call(&mut self) {
         if std::mem::take(&mut self.clear_at_end) {
-            self.rows.clear();
+            self.kept.clear();
         }
         for key in self.changed.drain(..) {
-            self.rows.remove(&key);
+            self.kept.remove(&key);
         }
     }
 
     /// `written` for a table that this call emptied: an undo brings its rows back.
     pub fn clear(&mut self, written: bool) {
-        self.rows.clear();
+        self.kept.clear();
         self.clear_at_end |= written;
+    }
+
+    /// This call writes the rows with these keys.
+    fn change(&mut self, keys: impl Iterator<Item = AnswerKey>) {
+        for key in keys {
+            self.kept.remove(&key);
+            if !self.clear_at_end {
+                self.changed.push(key);
+            }
+        }
+        self.clear_at_end |= self.changed.len() > CHANGED;
+    }
+}
+
+/// Drops the answers of the largest tables until the rest fits. Returns what the rest holds.
+fn make_room(tables: &mut [Bound]) -> usize {
+    let bytes = |table: &Bound| table.held.as_ref().map_or(0, |held| held.kept.bytes);
+    loop {
+        let total: usize = tables.iter().map(bytes).sum();
+        if total <= BYTES {
+            return total;
+        }
+        // A table that starts again in this call drops what it reads now at the end.
+        let largest = tables.iter_mut().max_by_key(|table| bytes(table));
+        largest.expect("some table holds this").held = None;
+        LIMIT_DROPS.set(LIMIT_DROPS.get() + 1);
     }
 }
 
@@ -73,10 +139,10 @@ pub fn answer(
     let held = a.world.tables[slot].held.get_or_insert_with(|| Answers::new(edited));
     if held.outside != outside_writes() {
         held.outside = outside_writes();
-        held.rows.clear();
+        held.kept.clear();
     }
     let key = (index, key);
-    if let Some(rows) = held.rows.get(&key).cloned() {
+    if let Some((rows, _)) = held.kept.rows.get(&key).cloned() {
         #[cfg(debug_assertions)]
         {
             let bytes = |rows: &[AnyRow]| rows.iter().map(|row| kind.bytes(&**row)).collect::<Vec<_>>();
@@ -89,16 +155,14 @@ pub fn answer(
     if bytes > BLOB {
         return rows;
     }
-    // Dropped answers still count, so this is an upper bound.
-    a.world.held_bytes += OVERHEAD + bytes + rows.len() * (kind.size + OVERHEAD);
-    if a.world.held_bytes > BYTES {
-        a.world.held_bytes = 0;
-        for held in a.world.tables.iter_mut().filter_map(|table| table.held.as_mut()) {
-            held.clear(false);
-        }
-    }
+    let bytes = OVERHEAD + bytes + rows.len() * (kind.size + OVERHEAD);
     if let Some(held) = &mut a.world.tables[slot].held {
-        held.rows.insert(key, rows.clone());
+        held.kept.insert(key, rows.clone(), bytes);
+    }
+    // Counts no answer that went away, so the tables count again before one of them is dropped.
+    a.world.held_bytes += bytes;
+    if a.world.held_bytes > BYTES {
+        a.world.held_bytes = make_room(&mut a.world.tables);
     }
     rows
 }
@@ -114,15 +178,48 @@ pub fn changed(a: &mut Active<'_>, slot: usize, row: &dyn Any) {
     let Some(held) = &mut bound.held else {
         return;
     };
-    if held.clear_at_end && held.rows.is_empty() {
+    if held.clear_at_end && held.kept.rows.is_empty() {
         return;
     }
-    for index in 0..bound.kind.indexes.len() {
-        let key = (index, (bound.kind.key)(row, index));
-        held.rows.remove(&key);
-        if !held.clear_at_end {
-            held.changed.push(key);
-        }
+    let kind = bound.kind;
+    held.change((0..kind.indexes.len()).map(|index| (index, (kind.key)(row, index))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: u8) -> AnswerKey {
+        (0, Key::from(&n))
     }
-    held.clear_at_end |= held.changed.len() > CHANGED;
+
+    fn read(held: &mut Answers, n: u8) {
+        held.kept.insert(key(n), [Rc::new(n) as AnyRow].into(), 100 + usize::from(n));
+    }
+
+    #[test]
+    fn the_count_holds_no_answer_that_went_away() {
+        let mut held = Answers::new(false);
+        read(&mut held, 1);
+        read(&mut held, 2);
+        assert_eq!(held.kept.bytes, 203);
+        for _ in 0..3 {
+            held.change([key(1)].into_iter());
+            assert_eq!(held.kept.bytes, 102);
+            // The call reads its own row, twice.
+            read(&mut held, 1);
+            read(&mut held, 1);
+            assert_eq!(held.kept.bytes, 203);
+            // A commit and an undo end the call alike.
+            held.end_call();
+            assert_eq!(held.kept.bytes, 102);
+            read(&mut held, 1);
+            assert_eq!(held.kept.bytes, 203);
+        }
+        held.clear(true);
+        assert_eq!(held.kept.bytes, 0);
+        read(&mut held, 1);
+        held.end_call();
+        assert_eq!(held.kept.bytes, 0);
+    }
 }
