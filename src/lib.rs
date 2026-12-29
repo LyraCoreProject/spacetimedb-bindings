@@ -25,6 +25,20 @@ pub mod table;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 
+/// Abort this reducer with a fatal error and log the reason. Both stores roll back.
+/// Use this for a deliberate trap. An unexpected panic also fences the native writer.
+#[cold]
+#[track_caller]
+pub fn trap(reason: &str) -> ! {
+    #[cfg(target_arch = "wasm32")]
+    panic!("{reason}");
+    #[cfg(not(target_arch = "wasm32"))]
+    std::panic::resume_unwind(Box::new(ReducerTrap(reason.to_owned())))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReducerTrap(String);
+
 #[doc(hidden)]
 pub use spacetimedb_query_builder as query_builder;
 

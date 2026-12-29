@@ -130,6 +130,19 @@ unsafe extern "C" fn open<M: Module>(args: *const abi::Open, out: *mut abi::Hand
     })
 }
 
+// Only the explicit reducer trap can use the ordinary failure path. The outer ABI guard
+// must still see every unexpected unwind, including a panic in a table or a callback.
+fn dispatch(f: impl FnOnce() -> abi::Status, log: impl FnOnce(&str) -> Result<(), abi::Status>) -> abi::Status {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(status) => status,
+        Err(payload) => match payload.downcast::<crate::ReducerTrap>() {
+            Ok(trap) => log(&trap.0).err().unwrap_or(abi::FAILURE),
+            Err(payload) => resume_unwind(payload),
+        },
+    }
+}
+
 unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call, out: abi::Sink) -> abi::Status {
     catch(|| {
         let call = unsafe { &*args };
@@ -139,15 +152,21 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
             claims: unsafe { call.claims.get() },
         };
         let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
-        match world.call(&mut ctx, call.reducer, unsafe { call.args.get() }) {
-            Ok(None) => abi::OK,
-            Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
-            Err(CallError::UnknownReducer(_) | CallError::InvalidArguments(_)) => abi::FAILURE,
-            Err(CallError::User(error)) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
-                abi::OK => abi::USER,
-                status => status,
+        let host = ctx.host;
+        dispatch(
+            || match world.call(&mut ctx, call.reducer, unsafe { call.args.get() }) {
+                Ok(None) => abi::OK,
+                Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
+                Err(CallError::UnknownReducer(_) | CallError::InvalidArguments(_)) => abi::FAILURE,
+                Err(CallError::User(error)) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
+                    abi::OK => abi::USER,
+                    status => status,
+                },
             },
-        }
+            |message| {
+                check(unsafe { (host.log)(host.ctx, crate::sys::LogLevel::Panic as u8, message.as_bytes().into()) })
+            },
+        )
     })
 }
 
@@ -226,4 +245,26 @@ unsafe extern "C" fn count<M: Module>(world: abi::Handle, table: u32, count: *mu
             Err(status) => status,
         },
     )
+}
+
+#[test]
+fn only_an_explicit_reducer_trap_rolls_back_without_a_fence() {
+    let mut log = String::new();
+    let status = catch(|| {
+        dispatch(
+            || crate::trap("abort this call"),
+            |msg| {
+                log.push_str(msg);
+                Ok(())
+            },
+        )
+    });
+    assert_eq!(status, abi::FAILURE);
+    assert_eq!(log, "abort this call");
+    assert_eq!(catch(|| dispatch(|| panic!("fault"), |_| Ok(()))), abi::PANIC);
+    assert_eq!(
+        catch(|| dispatch(|| crate::trap("error"), |_| Err(abi::PANIC))),
+        abi::PANIC
+    );
+    assert_eq!(catch(|| crate::trap("outside a reducer")), abi::PANIC);
 }
