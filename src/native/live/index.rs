@@ -1,3 +1,4 @@
+use super::row::{AnyRow, typed};
 use super::{Key, Query};
 use crate::Errno;
 use crate::table::{IndexAlgo, IndexDesc};
@@ -5,26 +6,27 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use std::rc::Rc;
 
 pub(super) type Slot = usize;
-type Entry<R> = (Slot, Rc<R>);
+type Entry = (Slot, AnyRow);
 
-enum Posting<R> {
-    One(Entry<R>),
-    Many(Rc<Vec<Entry<R>>>),
+enum Posting {
+    One(Entry),
+    Many(Rc<Vec<Entry>>),
 }
 
-impl<R> Posting<R> {
-    fn entries(&self) -> &[Entry<R>] {
+impl Posting {
+    fn entries(&self) -> &[Entry] {
         match self {
             Self::One(e) => std::slice::from_ref(e),
             Self::Many(rows) => rows,
         }
     }
 
-    fn prepared(&mut self) -> &mut Vec<Entry<R>> {
+    fn prepared(&mut self) -> &mut Vec<Entry> {
         let Self::Many(entries) = self else {
             unreachable!()
         };
@@ -50,12 +52,12 @@ pub(super) enum Layer {
     Undo,
 }
 
-struct Changes<R> {
+struct Changes {
     deletes: SmallVec<[(usize, Slot); 2]>,
-    inserts: SmallVec<[(usize, Entry<R>); 2]>,
+    inserts: SmallVec<[(usize, Entry); 2]>,
 }
 
-impl<R> Changes<R> {
+impl Changes {
     fn new() -> Self {
         Self {
             deletes: SmallVec::new(),
@@ -63,7 +65,7 @@ impl<R> Changes<R> {
         }
     }
 
-    fn delete(&mut self, rows: &mut Vec<Entry<R>>, positions: &mut [usize]) {
+    fn delete(&mut self, rows: &mut Vec<Entry>, positions: &mut [usize]) {
         if rows.len() == self.deletes.len() {
             rows.clear();
         } else {
@@ -79,7 +81,7 @@ impl<R> Changes<R> {
         }
     }
 
-    fn insert(&mut self, rows: &mut Vec<Entry<R>>, positions: &mut [usize]) {
+    fn insert(&mut self, rows: &mut Vec<Entry>, positions: &mut [usize]) {
         self.inserts.sort_unstable_by_key(|e| e.0);
         for (_, entry) in self.inserts.drain(..) {
             positions[entry.0] = rows.len();
@@ -88,15 +90,42 @@ impl<R> Changes<R> {
     }
 }
 
-/// A point scan retains one posting. Writers detach only the postings still in use.
+/// The rows of a scan with their type.
 pub struct Scan<R> {
-    groups: SmallVec<[Posting<R>; 4]>,
+    pub(super) entries: Entries,
+    row: PhantomData<R>,
+}
+
+impl<R: 'static> Scan<R> {
+    pub(crate) fn new(entries: Entries) -> Self {
+        let row = PhantomData;
+        Self { entries, row }
+    }
+}
+
+impl<R: 'static> Iterator for Scan<R> {
+    type Item = Rc<R>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.entries.next().map(typed)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.entries.size_hint()
+    }
+}
+
+impl<R: 'static> ExactSizeIterator for Scan<R> {}
+
+/// A point scan retains one posting. Writers detach only the postings still in use.
+pub struct Entries {
+    groups: SmallVec<[Posting; 4]>,
     group: usize,
     offset: usize,
     remaining: usize,
 }
 
-impl<R> Scan<R> {
+impl Entries {
     pub(crate) fn new() -> Self {
         Self {
             groups: SmallVec::new(),
@@ -106,12 +135,12 @@ impl<R> Scan<R> {
         }
     }
 
-    pub(super) fn single(&mut self, entry: Entry<R>) {
+    pub(super) fn single(&mut self, entry: Entry) {
         self.groups.push(Posting::One(entry));
         self.remaining += 1;
     }
 
-    fn push(&mut self, posting: &Posting<R>) {
+    fn push(&mut self, posting: &Posting) {
         match posting {
             Posting::One(e) => self.single(e.clone()),
             Posting::Many(rows) => {
@@ -121,7 +150,7 @@ impl<R> Scan<R> {
         }
     }
 
-    pub(super) fn partition(self, first: impl Fn(Slot) -> bool) -> Self {
+    pub(super) fn partition(self, first: &dyn Fn(Slot) -> bool) -> Self {
         if self.len() < 2 {
             return self;
         }
@@ -146,13 +175,13 @@ impl<R> Scan<R> {
         out
     }
 
-    pub(super) fn entries(&self) -> impl Iterator<Item = &Entry<R>> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.groups.iter().flat_map(Posting::entries)
     }
 }
 
-impl<R> Iterator for Scan<R> {
-    type Item = Rc<R>;
+impl Iterator for Entries {
+    type Item = AnyRow;
     fn next(&mut self) -> Option<Self::Item> {
         let rows = self.groups.get(self.group)?.entries();
         let row = rows[self.offset].1.clone();
@@ -170,21 +199,21 @@ impl<R> Iterator for Scan<R> {
     }
 }
 
-impl<R> ExactSizeIterator for Scan<R> {}
+impl ExactSizeIterator for Entries {}
 
-pub(super) struct Index<R> {
+pub(super) struct Index {
     pub unique: bool,
     ranged: bool,
-    numbers: FxHashMap<u64, Entry<R>>,
+    numbers: FxHashMap<u64, Entry>,
     ordered: OnceCell<BTreeSet<u64>>,
-    postings: FxHashMap<Key, Posting<R>>,
+    postings: FxHashMap<Key, Posting>,
     sorted: OnceCell<BTreeSet<Key>>,
-    edits: FxHashMap<Key, Changes<R>>,
+    edits: FxHashMap<Key, Changes>,
     // Slot to offset in its committed group. A boolean key can cover most of a table.
     positions: Vec<usize>,
 }
 
-impl<R> Index<R> {
+impl Index {
     pub fn new(desc: IndexDesc<'_>, unique: &[u16]) -> Self {
         let column = match desc.algo {
             IndexAlgo::BTree { columns: [c] } | IndexAlgo::Hash { columns: [c] } => Some(*c),
@@ -216,7 +245,7 @@ impl<R> Index<R> {
     }
 
     #[inline]
-    pub fn find(&self, key: &Key) -> Option<&Entry<R>> {
+    pub fn find(&self, key: &Key) -> Option<&Entry> {
         if self.unique
             && let Some(id) = key.number()
         {
@@ -226,7 +255,7 @@ impl<R> Index<R> {
         }
     }
 
-    pub fn insert(&mut self, key: Key, slot: Slot, row: &Rc<R>, layer: Layer) {
+    pub fn insert(&mut self, key: Key, slot: Slot, row: &AnyRow, layer: Layer) {
         if self.unique
             && let Some(id) = key.number()
         {
@@ -300,7 +329,7 @@ impl<R> Index<R> {
         }
     }
 
-    pub fn replace(&mut self, key: Key, slot: Slot, row: &Rc<R>, old: Layer, new: Layer) {
+    pub fn replace(&mut self, key: Key, slot: Slot, row: &AnyRow, old: Layer, new: Layer) {
         if !self.unique {
             self.remove(&key, slot, old);
             self.insert(key, slot, row, new);
@@ -347,10 +376,10 @@ impl<R> Index<R> {
 
     fn collect(
         &self,
-        rows: &mut Scan<R>,
+        rows: &mut Entries,
         key: &Key,
-        posting: &Posting<R>,
-        visible: &impl Fn(Slot) -> bool,
+        posting: &Posting,
+        visible: &dyn Fn(Slot) -> bool,
     ) {
         if let Some(changes) = self.edits.get(key) {
             for (_, entry) in &changes.inserts {
@@ -373,8 +402,8 @@ impl<R> Index<R> {
         self.positions.clear();
     }
 
-    pub fn scan(&self, query: Query, visible: impl Fn(Slot) -> bool) -> Result<Scan<R>, Errno> {
-        let mut rows = Scan::new();
+    pub fn scan(&self, query: Query, visible: &dyn Fn(Slot) -> bool) -> Result<Entries, Errno> {
+        let mut rows = Entries::new();
         match query {
             Query::Point(key) if self.unique => {
                 if let Some(e) = self.find(&key) {
@@ -383,7 +412,7 @@ impl<R> Index<R> {
             }
             Query::Point(key) => {
                 if let Some(p) = self.postings.get(&key) {
-                    self.collect(&mut rows, &key, p, &visible);
+                    self.collect(&mut rows, &key, p, visible);
                 }
             }
             Query::Range(mut lo, mut hi) => {
@@ -413,7 +442,7 @@ impl<R> Index<R> {
                 }
                 if !empty(&lo, &hi) {
                     for key in keys.range((lo, hi)) {
-                        self.collect(&mut rows, key, &self.postings[key], &visible);
+                        self.collect(&mut rows, key, &self.postings[key], visible);
                     }
                 }
             }

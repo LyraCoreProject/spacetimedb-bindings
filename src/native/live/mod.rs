@@ -2,7 +2,9 @@ mod index;
 mod key;
 mod order;
 mod relation;
+mod row;
 
+pub(crate) use index::Entries;
 pub use index::Scan;
 pub use key::{Key, Query};
 pub use relation::Relation;
