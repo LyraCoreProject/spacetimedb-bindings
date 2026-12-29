@@ -85,8 +85,11 @@ fn verify(tx: &MutTxId, store: &Store, rows: TableId, events: TableId) {
     let live = store.table::<Rows>(0);
     assert_eq!(tx.table_row_count(rows).unwrap(), live.count());
     assert_eq!(store.count(0).unwrap(), live.count());
-    let expected = sorted(tx.iter(rows).unwrap().map(read));
-    assert_eq!(expected, sorted(live.iter().map(|r| (*r).clone())));
+    let expected = tx.iter(rows).unwrap().map(read).collect::<Vec<_>>();
+    assert_eq!(
+        expected,
+        live.iter().map(|r| (*r).clone()).collect::<Vec<_>>()
+    );
     let positions = expected
         .iter()
         .map(|r| (r.area, r.cell))
@@ -378,24 +381,18 @@ fn main() {
                             Ok(())
                         })
                         .unwrap();
-                    let mut expected = delta
+                    let expected = delta
                         .inserts_for_table(table)
                         .unwrap_or_default()
                         .iter()
                         .map(|r| r.to_bsatn_vec().unwrap())
                         .collect::<Vec<_>>();
-                    let mut deleted = delta
+                    let deleted = delta
                         .deletes_for_table(table)
                         .unwrap_or_default()
                         .iter()
                         .map(|r| r.to_bsatn_vec().unwrap())
                         .collect::<Vec<_>>();
-                    if id == 0 {
-                        expected.sort();
-                        adds.sort();
-                    }
-                    deleted.sort();
-                    removes.sort();
                     assert_eq!(expected, adds, "inserts at seed {seed}");
                     assert_eq!(deleted, removes, "deletes at seed {seed}");
                 }

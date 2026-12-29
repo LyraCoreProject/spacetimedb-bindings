@@ -1,10 +1,10 @@
 use super::index::{Index, Slot};
+use super::order::{EMPTY, Order};
 use super::{Change, Key, Query, Scan};
 use crate::table::IndexAlgo;
 use crate::{Errno, Serialize, Table, bsatn};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::cell::Cell;
 use std::rc::Rc;
 
 const CLEAN: usize = usize::MAX;
@@ -12,6 +12,7 @@ const CLEAN: usize = usize::MAX;
 struct Row<R> {
     value: Option<Rc<R>>,
     edit: usize,
+    position: usize,
     // Positions in equal-key postings. A move or truncation can invalidate a hint.
     hints: [u16; 4],
 }
@@ -19,7 +20,7 @@ struct Row<R> {
 struct Edit<R> {
     slot: Slot,
     before: Option<Rc<R>>,
-    changed: Cell<Option<bool>>,
+    pending: usize,
     keys_unchanged: bool,
 }
 
@@ -29,6 +30,8 @@ pub struct Relation<T: Table> {
     identity: Option<usize>,
     rows: Vec<Row<T::Row>>,
     free: Vec<Slot>,
+    committed: Order,
+    inserts: Order,
     edits: Vec<Edit<T::Row>>,
     removed: FxHashMap<Key, Slot>,
     count: u64,
@@ -59,6 +62,8 @@ impl<T: Table> Relation<T> {
             identity,
             rows: Vec::new(),
             free: Vec::new(),
+            committed: Order::default(),
+            inserts: Order::default(),
             edits: Vec::new(),
             removed: FxHashMap::default(),
             count: 0,
@@ -109,26 +114,28 @@ impl<T: Table> Relation<T> {
 
     pub fn iter(&self) -> Scan<T::Row> {
         let mut rows = Scan::new();
-        for (slot, row) in self.rows.iter().enumerate() {
-            if let Some(value) = &row.value {
-                rows.single((slot, value.clone()));
-            }
+        // Full scans visit unchanged committed rows, then the insert table.
+        for slot in self.visible() {
+            rows.single((slot, self.rows[slot].value.as_ref().unwrap().clone()));
         }
-        // A full scan has the two halves in the opposite order.
-        if self.edits.is_empty() {
-            rows
-        } else {
-            rows.partition(|slot| !self.inserted(slot))
-        }
+        rows
+    }
+
+    fn visible(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.committed
+            .rows()
+            .filter(|&slot| self.rows[slot].value.is_some() && !self.inserted(slot))
+            .chain(self.inserts.rows())
     }
 
     fn inserted(&self, slot: Slot) -> bool {
         let edit = self.rows[slot].edit;
-        edit != CLEAN && self.changed(&self.edits[edit])
+        edit != CLEAN && self.edits[edit].pending != EMPTY
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &T::Row> {
-        self.rows.iter().filter_map(|r| r.value.as_deref())
+        self.visible()
+            .map(|slot| self.rows[slot].value.as_deref().unwrap())
     }
 
     fn identity_key(&self, row: &T::Row) -> Key {
@@ -151,18 +158,17 @@ impl<T: Table> Relation<T> {
 
     fn record(&mut self, slot: Slot) {
         let row = &mut self.rows[slot];
-        if row.edit != CLEAN {
-            self.edits[row.edit].changed.set(None);
-        } else {
+        if row.edit == CLEAN {
             row.edit = self.edits.len();
             self.edits.push(Edit {
                 slot,
                 before: row.value.clone(),
-                changed: Cell::new(None),
+                pending: EMPTY,
                 keys_unchanged: row.value.is_some(),
             });
             // Finish must not allocate after the engine has committed.
             self.free.reserve(self.edits.len());
+            self.committed.reserve(self.edits.len());
         }
         self.revision = self.revision.wrapping_add(1);
     }
@@ -188,6 +194,10 @@ impl<T: Table> Relation<T> {
         self.record(slot);
         let edit = &mut self.edits[self.rows[slot].edit];
         edit.keys_unchanged = false;
+        if edit.pending != EMPTY {
+            self.inserts.delete(edit.pending);
+            edit.pending = EMPTY;
+        }
         if let Some(before) = &edit.before {
             let before = before.clone();
             self.removed.insert(self.identity_key(&before), slot);
@@ -228,6 +238,7 @@ impl<T: Table> Relation<T> {
                 self.remove(slot);
             }
         }
+        self.inserts.clear();
         count
     }
 
@@ -324,12 +335,29 @@ impl<T: Table> Relation<T> {
                 self.rows.push(Row {
                     value: None,
                     edit: CLEAN,
+                    position: EMPTY,
                     hints: [0; 4],
                 });
                 self.rows.len() - 1
             });
         let row = Rc::new(row);
         self.record(slot);
+        let edit = &mut self.edits[self.rows[slot].edit];
+        // Locking writes the replacement before freeing the previous insert.
+        let pos = self.inserts.insert(slot);
+        if edit.pending != EMPTY {
+            self.inserts.delete(edit.pending);
+        }
+        edit.pending = if edit
+            .before
+            .as_deref()
+            .is_some_and(|before| bytes(before) == bytes(&*row))
+        {
+            self.inserts.delete(pos);
+            EMPTY
+        } else {
+            pos
+        };
         if old.is_some() {
             let entry = &mut self.rows[slot];
             let previous = entry.value.as_ref().unwrap();
@@ -352,39 +380,31 @@ impl<T: Table> Relation<T> {
         Ok(row)
     }
 
-    fn changed(&self, edit: &Edit<T::Row>) -> bool {
-        if let Some(changed) = edit.changed.get() {
-            return changed;
-        }
-        let changed = match (&edit.before, &self.rows[edit.slot].value) {
-            (None, None) => false,
-            (Some(a), Some(b)) => bytes(&**a) != bytes(&**b),
-            _ => true,
-        };
-        edit.changed.set(Some(changed));
-        changed
+    fn deleted(rows: &[Row<T::Row>], edits: &[Edit<T::Row>]) -> impl Iterator<Item = usize> {
+        edits.iter().filter_map(move |edit| {
+            let row = &rows[edit.slot];
+            (edit.before.is_some() && (edit.pending != EMPTY || row.value.is_none()))
+                .then_some(row.position)
+        })
     }
 
     pub fn changes(&self, mut send: impl FnMut(Change, &T::Row)) {
-        for edit in &self.edits {
-            let after = self.rows[edit.slot].value.as_deref();
-            let before = edit.before.as_deref();
-            if !self.changed(edit) {
-                continue;
-            }
-            if let Some(row) = before {
-                send(Change::Removed, row);
-            }
-            if let Some(row) = after {
-                send(
-                    if T::IS_EVENT {
-                        Change::Event
-                    } else {
-                        Change::Added
-                    },
-                    row,
-                );
-            }
+        let mut deleted: SmallVec<[usize; 8]> = Self::deleted(&self.rows, &self.edits).collect();
+        deleted.sort_unstable();
+        for pos in deleted {
+            let row = &self.rows[self.committed.at(pos)];
+            send(
+                Change::Removed,
+                self.edits[row.edit].before.as_deref().unwrap(),
+            );
+        }
+        let change = if T::IS_EVENT {
+            Change::Event
+        } else {
+            Change::Added
+        };
+        for slot in self.inserts.rows() {
+            send(change, self.rows[slot].value.as_deref().unwrap());
         }
     }
 
@@ -398,7 +418,13 @@ impl<T: Table> Relation<T> {
             self.edits.clear();
             self.revision = self.revision.wrapping_add(1);
         } else {
-            if !commit {
+            if commit {
+                self.committed
+                    .delete_all(Self::deleted(&self.rows, &self.edits));
+                for slot in self.inserts.rows() {
+                    self.rows[slot].position = self.committed.insert(slot);
+                }
+            } else {
                 // Remove all replacements first. Two rows may have traded unique keys.
                 for i in 0..self.edits.len() {
                     let slot = self.edits[i].slot;
@@ -431,6 +457,7 @@ impl<T: Table> Relation<T> {
                 }
             }
         }
+        self.inserts.clear();
         self.removed.clear();
         self.touched = false;
     }

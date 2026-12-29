@@ -1,5 +1,6 @@
 mod index;
 mod key;
+mod order;
 mod relation;
 
 pub use index::Scan;
