@@ -72,7 +72,7 @@ impl Context<'_> {
         Ok(count)
     }
 
-    pub fn scan<T, F>(&mut self, table: Table, scan: Scan<'_>, page: bool, decode: F) -> Result<Vec<T>, abi::Status>
+    pub fn scan<T, F>(&self, table: Table, scan: Scan<'_>, page: bool, decode: F) -> Result<Vec<T>, abi::Status>
     where
         F: Fn(Row<'_>) -> Result<T, abi::Status>,
     {

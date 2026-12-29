@@ -1,7 +1,11 @@
-/// TODO(this PR): docs
+/// Logs the elapsed time to the calling Shard when dropped.
 pub struct LogStopwatch {
     #[cfg(target_arch = "wasm32")]
     stopwatch_id: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    name: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
 }
 
 impl LogStopwatch {
@@ -13,13 +17,14 @@ impl LogStopwatch {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(_name: &str) -> Self {
-        Self {}
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            start: std::time::Instant::now(),
+        }
     }
 
-    pub fn end(self) {
-        // just drop self
-    }
+    pub fn end(self) {}
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -28,5 +33,12 @@ impl std::ops::Drop for LogStopwatch {
         unsafe {
             spacetimedb_bindings_sys::raw::console_timer_end(self.stopwatch_id);
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for LogStopwatch {
+    fn drop(&mut self) {
+        log::info!("Timing span {:?}: {:?}", self.name, self.start.elapsed());
     }
 }

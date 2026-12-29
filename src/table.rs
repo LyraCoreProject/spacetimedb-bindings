@@ -1,12 +1,20 @@
-use crate::{bsatn, rt::ExplicitNames, sys, DeserializeOwned, IterBuf, Serialize, SpacetimeType, TableId};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native::{handles, live::LiveTable as NativeTable};
+
+#[cfg(target_arch = "wasm32")]
+pub trait NativeTable {}
+#[cfg(target_arch = "wasm32")]
+impl<T> NativeTable for T {}
+
+use crate::{DeserializeOwned, IterBuf, Serialize, SpacetimeType, TableId, bsatn, rt::ExplicitNames, sys};
 use core::borrow::Borrow;
 use core::convert::Infallible;
 use core::fmt;
 use core::marker::PhantomData;
 pub use spacetimedb_lib::db::raw_def::v9::TableAccess;
 use spacetimedb_lib::{
-    buffer::{BufReader, Cursor, DecodeError},
     AlgebraicValue,
+    buffer::{BufReader, Cursor, DecodeError},
 };
 use spacetimedb_lib::{FilterableValue, IndexScanRangeBoundsTerminator};
 pub use spacetimedb_primitives::{ColId, IndexId};
@@ -64,8 +72,7 @@ impl TableHandleBackend {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let _ = table_name;
-                    Err(sys::Errno::HOST_CALL_FAILURE)
+                    handles::table_id_from_name(table_name)
                 }
             }
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
@@ -81,7 +88,6 @@ impl TableHandleBackend {
     /// so that a Module instance asks the host for each id once.
     pub fn table_id_of<T: TableInternal>(&self) -> Result<TableId, sys::Errno> {
         match self {
-            #[cfg(target_arch = "wasm32")]
             Self::Host => Ok(T::table_id()),
             #[allow(unreachable_patterns)]
             _ => self.table_id(T::TABLE_NAME),
@@ -178,8 +184,7 @@ impl TableHandleBackend {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let _ = table_id;
-                    Err(sys::Errno::HOST_CALL_FAILURE)
+                    handles::count(table_id)
                 }
             }
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
@@ -337,7 +342,7 @@ impl TableHandleBackend {
 ///
 /// To get a `TableHandle`
 // TODO: should we rename this `TableHandle`? Documenting this, I think that's much clearer.
-pub trait Table: TableInternal + ExplicitNames {
+pub trait Table: TableInternal + ExplicitNames + NativeTable {
     /// The type of rows stored in this table.
     type Row: SpacetimeType + Serialize + DeserializeOwned + Sized + 'static;
 
@@ -346,6 +351,11 @@ pub trait Table: TableInternal + ExplicitNames {
     /// This reads datastore metadata, so it runs in constant time.
     /// It also takes into account modifications by the current transaction.
     fn count(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return handles::count_table::<Self>().expect("datastore_table_row_count() call failed");
+        }
+
         if Self::IS_EVENT {
             self.__backend().assert_event_table_available(Self::TABLE_NAME);
         }
@@ -374,6 +384,11 @@ pub trait Table: TableInternal + ExplicitNames {
     /// (This keeps track of changes made to the table since the start of this reducer invocation. For example, if rows have been deleted since the start of this reducer invocation, those rows will not be returned by `iter`. Similarly, inserted rows WILL be returned.)
     #[inline]
     fn iter(&self) -> impl Iterator<Item = Self::Row> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return handles::all::<Self>();
+        }
+
         if Self::IS_EVENT {
             self.__backend().assert_event_table_available(Self::TABLE_NAME);
         }
@@ -390,7 +405,7 @@ pub trait Table: TableInternal + ExplicitNames {
             iter.table_scan_bsatn(table_id)
                 .expect("datastore_table_scan_bsatn() call failed")
         };
-        TableIter::new(iter)
+        Rows::Encoded(TableIter::new(iter))
     }
 
     /// Inserts `row` into the table.
@@ -451,6 +466,11 @@ pub trait Table: TableInternal + ExplicitNames {
     ///
     /// May panic if deleting the row violates any constraints.
     fn delete(&self, row: Self::Row) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return handles::delete::<Self>(&row);
+        }
+
         // Note that as of writing deletion is infallible, but future work may define new constraints,
         // e.g. foreign keys, which cause deletion to fail in some cases.
         // If and when these new constraints are added,
@@ -468,6 +488,11 @@ pub trait Table: TableInternal + ExplicitNames {
     /// Returns the number of rows that were deleted,
     /// i.e., the value of [`self.count()`](Table::count) before this call.
     fn clear(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            return handles::datastore_clear(Self::table_id()).expect("datastore_clear() call failed");
+        }
+
         sys::datastore_clear(Self::table_id()).expect("datastore_clear() call failed")
     }
 
@@ -521,6 +546,9 @@ impl<T: Table> OutboxTable<T> {
 #[doc(hidden)]
 #[inline]
 pub fn count<Tbl: Table>() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return handles::count_table::<Tbl>().expect("datastore_table_row_count() call failed");
+    #[cfg(target_arch = "wasm32")]
     sys::datastore_table_row_count(Tbl::table_id()).expect("datastore_table_row_count() call failed")
 }
 
@@ -776,6 +804,12 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     }
 
     fn _delete(&self, col_val: &Col::ColType) -> (bool, IterBuf) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) {
+            let point = IterBuf::serialize(col_val).unwrap();
+            return (handles::remove::<Tbl>(Col::ORDINAL, &point, None) > 0, point);
+        }
+
         if Tbl::IS_EVENT {
             self.backend.assert_event_table_available(Tbl::TABLE_NAME);
         }
@@ -813,6 +847,12 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     where
         Col: PrimaryKey,
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) {
+            return handles::write::<Tbl>(new_row, Some(Col::ORDINAL))
+                .unwrap_or_else(|e| panic!("unexpected update error: {e}"));
+        }
+
         if Tbl::IS_EVENT {
             self.backend.assert_event_table_available(Tbl::TABLE_NAME);
         }
@@ -863,6 +903,11 @@ fn find<Tbl: Table, Col: Index + Column<Table = Tbl>>(
     backend: &TableHandleBackend,
     col_val: &Col::ColType,
 ) -> Option<Tbl::Row> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(backend, TableHandleBackend::Host) {
+        return handles::find::<Tbl>(Col::ORDINAL, col_val);
+    }
+
     if Tbl::IS_EVENT {
         backend.assert_event_table_available(Tbl::TABLE_NAME);
     }
@@ -933,11 +978,11 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumnReadOnly<Tbl, Col
 /// Information about the `index_id` of an index
 /// and the number of columns the index indexes.
 pub trait Index {
+    #[cfg(not(target_arch = "wasm32"))]
+    const ORDINAL: usize;
     /// The generated runtime name of this index.
     ///
-    /// Portable test backends use this name to resolve the index within their
-    /// datastore instance. Host-backed modules use [`Self::index_id`] instead,
-    /// preserving its process-local cached lookup.
+    /// Portable test backends resolve this name in their own datastore.
     const INDEX_NAME: &'static str;
 
     /// The number of columns the index indexes.
@@ -948,9 +993,7 @@ pub trait Index {
 
     /// Returns the host `IndexId` of this index.
     ///
-    /// Generated implementations memoize the host syscall that resolves the
-    /// index's generated name. Portable test backends do not call this method;
-    /// they resolve [`Self::INDEX_NAME`] against their own datastore instance.
+    /// Generated implementations cache the ID within each Shard.
     fn index_id() -> IndexId;
 }
 
@@ -1102,6 +1145,11 @@ impl<Tbl: Table, IndexType, Idx: IndexIsPointed> PointIndex<Tbl, IndexType, Idx>
     where
         P: WithPointArg<K>,
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) {
+            return point.with_point_arg(|key| handles::remove::<Tbl>(Idx::ORDINAL, key, None));
+        }
+
         if Tbl::IS_EVENT {
             self.backend.assert_event_table_available(Tbl::TABLE_NAME);
         }
@@ -1132,13 +1180,18 @@ where
     Idx: IndexIsPointed,
     P: WithPointArg<K>,
 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(backend, TableHandleBackend::Host) {
+        return point.with_point_arg(|key| handles::scan::<Tbl>(Idx::ORDINAL, key, None));
+    }
+
     if Tbl::IS_EVENT {
         backend.assert_event_table_available(Tbl::TABLE_NAME);
     }
 
     let index_id = backend.index_id::<Idx>().expect("index_id_from_name() call failed");
     let iter = point.with_point_arg(|point| datastore_index_scan_point_bsatn(backend, index_id, point));
-    TableIter::new(iter)
+    Rows::Encoded(TableIter::new(iter))
 }
 
 /// A read-only handle to a Hash index.
@@ -1440,6 +1493,17 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
     where
         B: IndexScanRangeBounds<IndexType, K>,
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.backend, TableHandleBackend::Host) {
+            return if const { is_point_scan::<Idx, B, _, _>() } {
+                b.with_point_arg(|key| handles::remove::<Tbl>(Idx::ORDINAL, key, None))
+            } else {
+                let args = b.get_range_args();
+                let (key, n, lo, hi) = args.args_for_syscall();
+                handles::remove::<Tbl>(Idx::ORDINAL, key, Some((n.0, lo, hi)))
+            };
+        }
+
         if Tbl::IS_EVENT {
             self.backend.assert_event_table_available(Tbl::TABLE_NAME);
         }
@@ -1481,6 +1545,17 @@ where
     Idx: Index,
     B: IndexScanRangeBounds<IndexType, K>,
 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(backend, TableHandleBackend::Host) {
+        return if const { is_point_scan::<Idx, B, _, _>() } {
+            b.with_point_arg(|key| handles::scan::<Tbl>(Idx::ORDINAL, key, None))
+        } else {
+            let args = b.get_range_args();
+            let (key, n, lo, hi) = args.args_for_syscall();
+            handles::scan::<Tbl>(Idx::ORDINAL, key, Some((n.0, lo, hi)))
+        };
+    }
+
     if Tbl::IS_EVENT {
         backend.assert_event_table_available(Tbl::TABLE_NAME);
     }
@@ -1497,7 +1572,7 @@ where
             .unwrap_or_else(|e| panic!("unexpected error from `datastore_index_scan_range_bsatn`: {e}"))
     };
 
-    TableIter::new(iter)
+    Rows::Encoded(TableIter::new(iter))
 }
 
 /// A read-only handle to a B-tree or Direct index.
@@ -1870,6 +1945,11 @@ fn insert_with_backend<T: Table>(
     mut row: T::Row,
     mut buf: IterBuf,
 ) -> Result<T::Row, TryInsertError<T>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(backend, TableHandleBackend::Host) {
+        return handles::write::<T>(row, None).map_err(insertion_error::<T>);
+    }
+
     if T::IS_EVENT {
         backend.assert_event_table_available(T::TABLE_NAME);
     }
@@ -1886,16 +1966,18 @@ fn insert_with_backend<T: Table>(
         T::integrate_generated_columns(&mut row, &gen_cols);
         row
     });
-    res.map_err(|e| {
-        let err = match e {
-            sys::Errno::UNIQUE_ALREADY_EXISTS => {
-                T::UniqueConstraintViolation::get().map(TryInsertError::UniqueConstraintViolation)
-            }
-            sys::Errno::AUTO_INC_OVERFLOW => T::AutoIncOverflow::get().map(TryInsertError::AutoIncOverflow),
-            _ => None,
-        };
-        err.unwrap_or_else(|| panic!("unexpected insertion error: {e}"))
-    })
+    res.map_err(insertion_error::<T>)
+}
+
+fn insertion_error<T: Table>(e: sys::Errno) -> TryInsertError<T> {
+    let err = match e {
+        sys::Errno::UNIQUE_ALREADY_EXISTS => {
+            T::UniqueConstraintViolation::get().map(TryInsertError::UniqueConstraintViolation)
+        }
+        sys::Errno::AUTO_INC_OVERFLOW => T::AutoIncOverflow::get().map(TryInsertError::AutoIncOverflow),
+        _ => None,
+    };
+    err.unwrap_or_else(|| panic!("unexpected insertion error: {e}"))
 }
 
 /// Update a row of type `T` to `row` using the index identified by `index_id`.
@@ -1946,7 +2028,7 @@ impl TableIterInner {
     }
 }
 
-struct TableIter<T: DeserializeOwned> {
+pub(crate) struct TableIter<T: DeserializeOwned> {
     /// The underlying source of our `Buffer`s.
     inner: TableIterInner,
 
@@ -2023,6 +2105,27 @@ impl<T: DeserializeOwned> Iterator for TableIter<T> {
                 let row = iter.next()?;
                 Some(bsatn::from_slice(&row).expect("Failed to decode row!"))
             }
+        }
+    }
+}
+
+pub(crate) enum Rows<R: DeserializeOwned> {
+    Encoded(TableIter<R>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Live(crate::native::live::Scan<R>, fn(&R) -> R),
+    #[cfg(not(target_arch = "wasm32"))]
+    Saved(std::vec::IntoIter<R>),
+}
+
+impl<R: DeserializeOwned> Iterator for Rows<R> {
+    type Item = R;
+    fn next(&mut self) -> Option<R> {
+        match self {
+            Self::Encoded(rows) => rows.next(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Live(rows, copy) => rows.next().map(|row| copy(&row)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Saved(rows) => rows.next(),
         }
     }
 }

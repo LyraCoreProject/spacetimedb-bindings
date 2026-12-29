@@ -8,9 +8,13 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-spacetimedb = { path = "../..", default-features = false }
+spacetimedb = { path = "../..", default-features = false, features = ["unstable"] }
 spacetimedb-lib = { version = "=2.14.0", default-features = false }
 
 [[example]]
 name = "wrong_version"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "handles"
 crate-type = ["cdylib"]

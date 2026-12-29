@@ -1117,7 +1117,7 @@ pub struct ReducerContext {
 
     sender_auth: AuthCtx,
 
-    #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     module_identity: Identity,
 
     /// Allows accessing the local database attached to a module.
@@ -1176,7 +1176,7 @@ impl ReducerContext {
             timestamp: Timestamp::UNIX_EPOCH,
             connection_id: None,
             sender_auth: AuthCtx::internal(),
-            #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
+            #[cfg(not(target_arch = "wasm32"))]
             module_identity: Identity::ZERO,
             #[cfg(feature = "rand08")]
             rng: std::cell::OnceCell::new(),
@@ -1194,7 +1194,7 @@ impl ReducerContext {
             timestamp,
             connection_id,
             sender_auth: AuthCtx::for_sender(sender, move || connection_id.and_then(rt::get_jwt)),
-            #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
+            #[cfg(not(target_arch = "wasm32"))]
             module_identity: Identity::ZERO,
             #[cfg(feature = "rand08")]
             rng: std::cell::OnceCell::new(),
@@ -1251,7 +1251,7 @@ impl ReducerContext {
 
     /// Read the current module's [`Identity`].
     pub fn database_identity(&self) -> Identity {
-        #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             self.module_identity
         }
@@ -1267,11 +1267,6 @@ impl ReducerContext {
             // As such, we've just defined a host call
             // which reads the module identity out of the `InstanceEnv`.
             Identity::from_byte_array(spacetimedb_bindings_sys::identity())
-        }
-
-        #[cfg(all(not(feature = "test-utils"), not(target_arch = "wasm32")))]
-        {
-            panic!("ReducerContext::identity() is only available in wasm or native test-utils contexts")
         }
     }
 

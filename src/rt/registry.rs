@@ -1,5 +1,5 @@
 use super::{Args, ModuleBuilder, Reducer, ReducerContext, SerDeArgs, DESCRIBERS};
-use crate::native::live::{LiveTable, Store};
+use crate::native::live::Store;
 use convert_case::{Case, Casing};
 pub use inventory::submit;
 use spacetimedb_lib::db::raw_def::v10::{
@@ -22,7 +22,7 @@ pub enum Item {
 }
 
 impl Item {
-    pub const fn table<T: LiveTable>() -> Self {
+    pub const fn table<T: crate::Table>() -> Self {
         Self::Table(T::TABLE_NAME, Store::mount::<T>)
     }
 }

@@ -1,5 +1,6 @@
-use super::{abi, catch, check, Table};
-use spacetimedb_lib::{bsatn, RawModuleDef};
+use super::{Table, abi, catch, check};
+use crate::rt::registry::CallError;
+use spacetimedb_lib::{RawModuleDef, bsatn};
 
 pub struct Context<'call> {
     pub(super) host: &'call abi::Host,
@@ -34,7 +35,7 @@ impl Context<'_> {
 pub trait Module: Sized + 'static {
     fn describe() -> RawModuleDef;
     fn open(identity: [u8; 32], tables: &[abi::Binding], indexes: &[abi::Binding]) -> Result<Self, abi::Status>;
-    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, String>;
+    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError>;
     fn prepare(
         &mut self,
         emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
@@ -99,7 +100,8 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
         match world.call(&mut ctx, call.reducer, unsafe { call.args.get() }) {
             Ok(None) => abi::OK,
             Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
-            Err(error) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
+            Err(CallError::UnknownReducer(_) | CallError::InvalidArguments(_)) => abi::FAILURE,
+            Err(CallError::User(error)) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
                 abi::OK => abi::USER,
                 status => status,
             },

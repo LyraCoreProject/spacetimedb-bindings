@@ -1,7 +1,7 @@
 use super::index::{Index, Slot};
-use super::{Change, Key, LiveTable, Query, Scan};
+use super::{Change, Key, Query, Scan};
 use crate::table::IndexAlgo;
-use crate::{Errno, Serialize, bsatn};
+use crate::{Errno, Serialize, Table, bsatn};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -23,7 +23,7 @@ struct Edit<R> {
     keys_unchanged: bool,
 }
 
-pub struct Relation<T: LiveTable> {
+pub struct Relation<T: Table> {
     pub(super) touched: bool,
     indexes: Vec<Index<T::Row>>,
     identity: Option<usize>,
@@ -39,7 +39,7 @@ fn bytes(row: &impl Serialize) -> Vec<u8> {
     bsatn::to_vec(row).expect("table rows are BSATN encodable")
 }
 
-impl<T: LiveTable> Relation<T> {
+impl<T: Table> Relation<T> {
     pub(super) fn new() -> Self {
         let indexes: Vec<_> = T::INDEXES
             .iter()

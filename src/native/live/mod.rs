@@ -11,13 +11,31 @@ use crate::table::SequenceTrigger;
 use crate::{DeserializeOwned, Errno, Serialize, Table, bsatn};
 
 /// Generated on the table handle. Index positions follow TableInternal::INDEXES.
-pub trait LiveTable: Table + 'static {
-    fn key(row: &Self::Row, index: usize) -> Key;
-    fn copy_row(row: &Self::Row) -> Self::Row;
-    fn generate(
-        row: &mut Self::Row,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<(), Errno>;
+pub trait LiveTable: Sized + 'static {
+    fn slot() -> usize
+    where
+        Self: Table,
+    {
+        super::slot(Self::TABLE_NAME)
+    }
+
+    const PAGE: bool = false;
+    fn page(_bytes: &[u8], _offsets: &[u16]) -> Option<Self::Row>
+    where
+        Self: Table,
+    {
+        None
+    }
+
+    fn key(row: &Self::Row, index: usize) -> Key
+    where
+        Self: Table;
+    fn copy_row(row: &Self::Row) -> Self::Row
+    where
+        Self: Table;
+    fn generate(row: &mut Self::Row, next: &mut dyn FnMut(u16) -> Result<i128, Errno>) -> Result<(), Errno>
+    where
+        Self: Table;
 }
 
 pub fn generate<T: SequenceTrigger + 'static>(
@@ -100,7 +118,7 @@ pub fn decode<R: DeserializeOwned>(mut bytes: &[u8]) -> Result<R, Errno> {
     Ok(row)
 }
 
-impl<T: LiveTable> Erased for Relation<T> {
+impl<T: Table> Erased for Relation<T> {
     fn finish(&mut self, commit: bool) {
         self.finish(commit);
     }
@@ -182,7 +200,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn mount<T: LiveTable>(&mut self, id: usize) {
+    pub fn mount<T: Table>(&mut self, id: usize) {
         if id >= self.tables.len() {
             self.tables.resize_with(id + 1, || None);
         }
@@ -198,13 +216,13 @@ impl Store {
     }
 
     #[inline]
-    pub fn table<T: LiveTable>(&self, id: usize) -> &Relation<T> {
+    pub fn table<T: Table>(&self, id: usize) -> &Relation<T> {
         let table: &dyn Any = self.get(id).expect("unbound table handle");
         table.downcast_ref().expect("wrong table handle")
     }
 
     #[inline]
-    pub fn table_mut<T: LiveTable>(&mut self, id: usize) -> &mut Relation<T> {
+    pub fn table_mut<T: Table>(&mut self, id: usize) -> &mut Relation<T> {
         let table: &mut dyn Any = self.tables[id]
             .as_deref_mut()
             .expect("unbound table handle");

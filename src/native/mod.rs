@@ -1,10 +1,15 @@
 mod context;
 mod durable;
+pub(crate) mod handles;
 pub mod live;
+mod world;
 
 pub use context::{rules, Context, Module};
 pub use durable::{Row, Scan, Table};
+pub use handles::{datastore_clear, index_id, table_id, table_id_from_name};
 pub use lyracore_rules_abi as abi;
+pub(crate) use world::log;
+pub use world::{slot, RULES};
 
 fn catch(f: impl FnOnce() -> abi::Status) -> abi::Status {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {

@@ -1,3 +1,4 @@
+use spacetimedb::rt::registry::CallError;
 use spacetimedb::native::{abi, rules, Context, Module, Row, Scan, Table};
 use spacetimedb_lib::db::raw_def::{v10::RawModuleDefV10Builder, v9::btree};
 use spacetimedb_lib::{bsatn, AlgebraicType as Ty, ProductType, RawModuleDef, ScheduleAt, Timestamp};
@@ -184,7 +185,7 @@ impl Module for Sample {
         })
     }
 
-    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError> {
         self.begin();
         match REDUCERS[id as usize] {
             "put" => self.put(ctx, bsatn::from_slice(args).unwrap()),
@@ -213,7 +214,7 @@ impl Module for Sample {
                 self.arm(ctx);
                 match failure {
                     "bad_delta" => self.bad_delta = true,
-                    "fail" => return Err("refused".into()),
+                    "fail" => return Err(CallError::User("refused".into())),
                     "panic" => panic!("fixture panic"),
                     "conflict" => {
                         let duplicate = bsatn::to_vec(&(KEY, 99u32)).unwrap();
@@ -221,7 +222,7 @@ impl Module for Sample {
                             ctx.edit(self.saved, abi::INSERT, Scan::All, &duplicate),
                             Err(abi::UNIQUE)
                         );
-                        return Err("duplicate key".into());
+                        return Err(CallError::User("duplicate key".into()));
                     }
                     _ => unreachable!(),
                 }

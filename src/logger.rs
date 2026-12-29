@@ -61,6 +61,9 @@ impl log::Log for Logger {
         fmt::write(buf, *record.args()).unwrap();
 
         // Log the buffer to the console.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::native::log(level as u8, buf);
+        #[cfg(target_arch = "wasm32")]
         sys::console_log(level, Some(record.target()), record.file(), record.line(), buf);
 
         // If we allocated above `MAX_BUF_SIZE`, make sure we shrink below it.
@@ -78,7 +81,7 @@ static LOGGER: Logger = Logger {
 /// Registers our logger unless already set.
 /// The maximum level is `Trace`.
 #[unsafe(no_mangle)]
-extern "C" fn __preinit__15_init_log() {
+pub(crate) extern "C" fn __preinit__15_init_log() {
     // if the user wants to set their own logger, that's fine
     if log::set_logger(&LOGGER).is_ok() {
         log::set_max_level(log::LevelFilter::Trace);

@@ -4,16 +4,16 @@ use crate::util::{check_duplicate, check_duplicate_msg, match_meta, native_test_
 use core::slice;
 use heck::ToSnakeCase;
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned, ToTokens};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use std::borrow::Cow;
+use syn::LitStr;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parse;
 use syn::parse::Parser as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::LitStr;
-use syn::{parse_quote, Ident, Path, Token};
+use syn::{Ident, Path, Token, parse_quote};
 
 pub(crate) struct TableArgs {
     access: Option<TableAccess>,
@@ -672,6 +672,7 @@ impl ValidatedIndex<'_> {
 
     fn marker_type(
         &self,
+        ordinal: usize,
         vis: &syn::Visibility,
         tablehandle_ident: &Ident,
         primary_key_column: Option<&Column<'_>>,
@@ -712,14 +713,21 @@ impl ValidatedIndex<'_> {
             #vis struct #index_ident;
             impl spacetimedb::table::#index_kind_trait for #index_ident {}
             impl spacetimedb::table::Index for #index_ident {
-                // Test backends resolve the index by name; the host uses the cached `index_id` below.
+                // Test backends resolve by name. Native shards bind index ordinals when they open.
                 const INDEX_NAME: &'static str = #index_name;
+                #[cfg(not(target_arch = "wasm32"))]
+                const ORDINAL: usize = #ordinal;
                 const NUM_COLS_INDEXED: usize = #num_cols;
                 fn index_id() -> spacetimedb::table::IndexId {
-                    static INDEX_ID: std::sync::OnceLock<spacetimedb::table::IndexId> = std::sync::OnceLock::new();
-                    *INDEX_ID.get_or_init(|| {
-                        spacetimedb::sys::index_id_from_name(#index_name).unwrap()
-                    })
+                    #[cfg(not(target_arch = "wasm32"))]
+                    { spacetimedb::native::index_id::<#tablehandle_ident>(#ordinal) }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        static INDEX_ID: std::sync::OnceLock<spacetimedb::table::IndexId> = std::sync::OnceLock::new();
+                        *INDEX_ID.get_or_init(|| {
+                            spacetimedb::sys::index_id_from_name(#index_name).unwrap()
+                        })
+                    }
                 }
             }
         };
@@ -908,10 +916,15 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
 
     let table_id_from_name_func = quote! {
         fn table_id() -> spacetimedb::TableId {
-            static TABLE_ID: std::sync::OnceLock<spacetimedb::TableId> = std::sync::OnceLock::new();
-            *TABLE_ID.get_or_init(|| {
-                spacetimedb::table_id_from_name(<Self as spacetimedb::table::TableInternal>::TABLE_NAME)
-            })
+            #[cfg(not(target_arch = "wasm32"))]
+            { spacetimedb::native::table_id::<Self>() }
+            #[cfg(target_arch = "wasm32")]
+            {
+                static TABLE_ID: std::sync::OnceLock<spacetimedb::TableId> = std::sync::OnceLock::new();
+                *TABLE_ID.get_or_init(|| {
+                    spacetimedb::table_id_from_name(<Self as spacetimedb::table::TableInternal>::TABLE_NAME)
+                })
+            }
         }
     };
 
@@ -1090,7 +1103,8 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
     });
     let index_marker_types: Vec<_> = indices
         .iter()
-        .map(|index| index.marker_type(vis, &tablehandle_ident, primary_key_column.as_ref()))
+        .enumerate()
+        .map(|(ordinal, index)| index.marker_type(ordinal, vis, &tablehandle_ident, primary_key_column.as_ref()))
         .collect();
 
     // Generate `integrate_generated_columns`
@@ -1395,10 +1409,47 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
         quote!(spacetimedb::native::live::generate(&mut row.#field, #column, next)?;)
     });
     let field_names = columns.iter().map(|col| col.ident);
+    let page_fields = columns
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            let field = col.ident;
+            let ty = col.ty;
+            let syn::Type::Path(path) = ty else { return None };
+            let name = path.path.get_ident()?.to_string();
+            let read = match name.as_str() {
+                "bool" => quote!(match *bytes.get(offset)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                }),
+                "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "f32" | "f64" => {
+                    quote! {
+                        <#ty>::from_le_bytes(bytes.get(offset..offset + size_of::<#ty>())?.try_into().ok()?)
+                    }
+                }
+                _ => return None,
+            };
+            Some(quote!(#field: { let offset = usize::from(*offsets.get(#i)?); #read }))
+        })
+        .collect::<Option<Vec<_>>>();
+    let page = page_fields.map(|fields| {
+        quote! {
+            const PAGE: bool = true;
+            fn page(bytes: &[u8], offsets: &[u16]) -> Option<#row_type> {
+                Some(#row_type { #(#fields),* })
+            }
+        }
+    });
     let live_table = quote! {
         #[cfg(not(target_arch = "wasm32"))]
         impl spacetimedb::native::live::LiveTable for #tablehandle_ident {
-            fn key(row: &Self::Row, index: usize) -> spacetimedb::native::live::Key {
+            fn slot() -> usize {
+                static SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                *SLOT.get_or_init(|| spacetimedb::native::slot(#table_name))
+            }
+            #page
+            fn key(row: &#row_type, index: usize) -> spacetimedb::native::live::Key {
                 use spacetimedb::native::live::Key;
                 match index {
                     #(#keys)*
@@ -1406,7 +1457,7 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
                 }
             }
 
-            fn copy_row(row: &Self::Row) -> Self::Row {
+            fn copy_row(row: &#row_type) -> #row_type {
                 use spacetimedb::native::live::CopyField as _;
                 #row_type {
                     #(#field_names: (&&spacetimedb::native::live::Field(&row.#field_names)).copy_field()),*
@@ -1414,7 +1465,7 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
             }
 
             fn generate(
-                row: &mut Self::Row,
+                row: &mut #row_type,
                 next: &mut dyn FnMut(u16) -> Result<i128, spacetimedb::Errno>,
             ) -> Result<(), spacetimedb::Errno> {
                 #(#generated_fields)*
