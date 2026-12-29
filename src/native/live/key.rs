@@ -145,11 +145,50 @@ fn fields(types: &[AlgebraicType], mut bytes: &[u8]) -> Result<Vec<Key>, Errno> 
     Ok(keys)
 }
 
+/// Reads up to four integer columns without a decoder. Most index keys are of this kind.
+fn integers(types: &[AlgebraicType], mut bytes: &[u8]) -> Option<Key> {
+    let mut take = |ty: &AlgebraicType| {
+        macro_rules! value {
+            ($variant:ident, $ty:ty) => {{
+                let (head, rest) = bytes.split_first_chunk()?;
+                bytes = rest;
+                Value::$variant(<$ty>::from_le_bytes(*head))
+            }};
+        }
+        Some(match ty {
+            AlgebraicType::U8 => value!(U8, u8),
+            AlgebraicType::U16 => value!(U16, u16),
+            AlgebraicType::U32 => value!(U32, u32),
+            AlgebraicType::U64 => value!(U64, u64),
+            AlgebraicType::I8 => value!(I8, i8),
+            AlgebraicType::I16 => value!(I16, i16),
+            AlgebraicType::I32 => value!(I32, i32),
+            AlgebraicType::I64 => value!(I64, i64),
+            _ => return None,
+        })
+    };
+    let key = match types {
+        [ty] => Key::Scalar(take(ty)?),
+        _ if types.len() > 4 => return None,
+        _ => {
+            let mut numbers = [0; 4];
+            for (ty, dst) in types.iter().zip(&mut numbers) {
+                *dst = number(&take(ty)?)?;
+            }
+            Key::Numbers(numbers)
+        }
+    };
+    bytes.is_empty().then_some(key)
+}
+
 impl Query {
     /// The caller supplies resolved column types in index order.
     pub fn point_bsatn(types: &[AlgebraicType], bytes: &[u8]) -> Result<Self, Errno> {
         if types.is_empty() {
             return Err(Errno::BSATN_DECODE_ERROR);
+        }
+        if let Some(key) = integers(types, bytes) {
+            return Ok(Self::Point(key));
         }
         Ok(Self::Point(Key::combine(fields(types, bytes)?)))
     }
