@@ -34,6 +34,7 @@ pub struct Relation<T: Table> {
     removed: FxHashMap<Key, Slot>,
     count: u64,
     revision: u64,
+    watch: Option<fn(Option<&T::Row>)>,
 }
 
 fn bytes(row: &impl Serialize) -> Vec<u8> {
@@ -66,6 +67,7 @@ impl<T: Table> Relation<T> {
             removed: FxHashMap::default(),
             count: 0,
             revision: 0,
+            watch: None,
         }
     }
 
@@ -80,6 +82,18 @@ impl<T: Table> Relation<T> {
     /// A compact projection is stale after any write or undo.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// `changed` gets each row before and after a write, and again when the write is undone.
+    pub(super) fn watch(&mut self, changed: fn(Option<&T::Row>)) {
+        self.watch = Some(changed);
+    }
+
+    #[inline]
+    fn tell(&self, row: Option<&Rc<T::Row>>) {
+        if let (Some(changed), Some(row)) = (self.watch, row) {
+            changed(Some(row));
+        }
     }
 
     fn index(&self, index: usize) -> Result<&Index<T::Row>, Errno> {
@@ -157,6 +171,7 @@ impl<T: Table> Relation<T> {
     }
 
     fn record(&mut self, slot: Slot) {
+        self.tell(self.rows[slot].value.as_ref());
         let row = &mut self.rows[slot];
         if row.edit == CLEAN {
             row.edit = self.edits.len();
@@ -378,6 +393,7 @@ impl<T: Table> Relation<T> {
         let row = Rc::new(row);
         let layer = self.layer(slot);
         self.record(slot);
+        self.tell(Some(&row));
         let edit = &mut self.edits[self.rows[slot].edit];
         // Locking writes the replacement before freeing the previous insert.
         let pos = self.inserts.insert(slot);
@@ -466,6 +482,8 @@ impl<T: Table> Relation<T> {
                 // Remove all replacements first. Two rows may have traded unique keys.
                 for i in 0..self.edits.len() {
                     let slot = self.edits[i].slot;
+                    self.tell(self.rows[slot].value.as_ref());
+                    self.tell(self.edits[i].before.as_ref());
                     if !self.edits[i].keys_unchanged && self.rows[slot].value.is_some() {
                         self.unlink(slot, Layer::Undo);
                     }
