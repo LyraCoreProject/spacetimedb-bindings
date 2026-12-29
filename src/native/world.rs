@@ -31,6 +31,7 @@ pub(super) struct World {
     pub tables: Vec<Bound>,
     pub slots: HashMap<u32, usize>,
     pub store: Store,
+    /// No less than what the tables hold.
     pub held_bytes: usize,
     /// The outside writes that `store.empty` knows.
     empty_at: u64,
