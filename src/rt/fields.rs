@@ -1,9 +1,18 @@
-//! Reads the structs that a derive describes. The derive only lists the fields.
+//! Reads and describes the structs of a derive. The derive only lists the fields.
 
 use spacetimedb_lib::de::{
     Deserialize, Deserializer, Error, FieldNameVisitor, NamedProductAccess, ProductVisitor, SeqProductAccess,
 };
+use spacetimedb_lib::sats::{AlgebraicType, ProductType, ProductTypeElement};
 use std::marker::PhantomData;
+
+/// The type of a struct with these fields.
+pub fn product<S>(types: &mut S, fields: &[(&'static str, fn(&mut S) -> AlgebraicType)]) -> AlgebraicType {
+    let fields = fields
+        .iter()
+        .map(|(name, make)| ProductTypeElement::new_named(make(types), *name));
+    ProductType::new(fields.collect()).into()
+}
 
 /// What the derive writes for one struct. A field has the index of its name in `NAMES`.
 pub trait Fields<'de>: Sized {

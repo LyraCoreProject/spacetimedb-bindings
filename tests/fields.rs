@@ -1,4 +1,4 @@
-//! Our derive reads a struct as the derive of SpacetimeDB does, and fails with the same words.
+//! Our derive reads, writes and describes a struct as the derive of SpacetimeDB does, and fails with the same words.
 
 use spacetimedb::sats::serde::SerdeWrapper;
 use spacetimedb::sats::{bsatn, de::DeserializeOwned};
@@ -70,6 +70,34 @@ fn same_json<A: DeserializeOwned + Debug, B: DeserializeOwned + Debug>(json: &st
         text(serde_json::from_str::<SerdeWrapper<B>>(json).map(|value| value.0))
     );
     read
+}
+
+/// Writes and describes a struct with both derives.
+macro_rules! same_output {
+    ($kind:ident :: $name:ident $value:tt) => {{
+        let (ours, theirs) = ($kind::ours::$name $value, $kind::theirs::$name $value);
+        assert_eq!(bsatn::to_vec(&ours).unwrap(), bsatn::to_vec(&theirs).unwrap());
+        let json = serde_json::to_string(SerdeWrapper::from_ref(&ours)).unwrap();
+        assert_eq!(json, serde_json::to_string(SerdeWrapper::from_ref(&theirs)).unwrap());
+        assert_eq!(
+            lib::resolved_type_via_v9::<$kind::ours::$name>(),
+            lib::resolved_type_via_v9::<$kind::theirs::$name>()
+        );
+        json
+    }};
+}
+
+#[test]
+fn a_struct_has_the_same_bytes_names_and_type() {
+    let json = same_output!(mixed::Creature {
+        id: 7,
+        level: Some(3),
+        from: "Durotar".into(),
+        spells: vec![1, 2]
+    });
+    assert_eq!(json, r#"{"id":7,"level":{"some":3},"from":"Durotar","spells":[1,2]}"#);
+    same_output!(packed::Place { x: 1.5, y: -2.0 });
+    assert_eq!(same_output!(empty::Nothing {}), "{}");
 }
 
 #[test]

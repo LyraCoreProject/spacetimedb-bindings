@@ -150,25 +150,12 @@ pub(crate) fn derive_satstype(ty: &SatsType<'_>) -> TokenStream {
     let mut add_impls_for_plain_enum = false;
     let typ = match &ty.data {
         SatsTypeData::Product(fields) => {
-            let fields = fields.iter().map(|field| {
-                let field_name = match &field.name {
-                    Some(name) => quote!(Some(#name)),
-                    None => quote!(None),
-                };
-                let ty = field.ty;
-                quote!((
-                    #field_name,
-                    <#ty as #krate::SpacetimeType>::make_type(__typespace)
-                ))
-            });
-            let len = fields.len();
-            quote!(
-                #krate::sats::AlgebraicType::product::<
-                    [(Option<&str>, #krate::sats::AlgebraicType); #len]
-                >(
-                    [#(#fields),*]
-                )
-            )
+            let names = fields.iter().map(|f| f.name.as_deref().unwrap());
+            let types = fields.iter().map(|f| f.ty);
+            quote!(spacetimedb::rt::fields::product(
+                __typespace,
+                &[#((#names, <#types as #krate::SpacetimeType>::make_type)),*],
+            ))
         }
         SatsTypeData::Sum(variants) => {
             // To allow an enum, with all-unit variants, as an index key type,
@@ -385,6 +372,8 @@ pub(crate) fn derive_deserialize(ty: &SatsType<'_>) -> TokenStream {
             let names = fields.iter().map(|f| f.ident.unwrap()).collect::<Vec<_>>();
             let strings = fields.iter().map(|f| f.name.as_deref().unwrap());
             let index = (0..fields.len()).map(syn::Index::from).collect::<Vec<_>>();
+            // An error about the type of a field points at that field.
+            let next = fields.iter().map(|f| syn::Ident::new("next", Span::call_site().located_at(f.ty.span())));
             quote! {
                 #[allow(clippy::all)]
                 const _: () = {
@@ -404,7 +393,7 @@ pub(crate) fn derive_deserialize(ty: &SatsType<'_>) -> TokenStream {
                         const NAMES: &'static [&'static str] = &[#(#strings),*];
 
                         fn in_order<A: #spacetimedb_lib::de::SeqProductAccess<'de>>(mut __from: __fields::InOrder<A>) -> Result<Self, A::Error> {
-                            Ok(Self { #(#names: __from.next(#index)?),* })
+                            Ok(Self { #(#names: __from.#next(#index)?),* })
                         }
 
                         fn by_name<A: #spacetimedb_lib::de::NamedProductAccess<'de>>(mut __from: __fields::ByName<A>) -> Result<Self, A::Error> {
@@ -582,14 +571,14 @@ pub(crate) fn derive_serialize(ty: &SatsType) -> TokenStream {
             }
 
             let fieldnames = fields.iter().map(|field| field.ident.unwrap());
-            let tys = fields.iter().map(|f| &f.ty);
             let fieldnamestrings = fields.iter().map(|field| field.name.as_ref().unwrap());
             let nfields = fields.len();
             quote! {
                 // __ reserved name for binding to prevent name conflicts. See module-level doc comment.
+                use #spacetimedb_lib::ser::SerializeNamedProduct as _;
                 let mut __prod = __serializer.serialize_named_product(#nfields)?;
-                #(#spacetimedb_lib::ser::SerializeNamedProduct::serialize_element::<#tys>(&mut __prod, Some(#fieldnamestrings), &self.#fieldnames)?;)*
-                #spacetimedb_lib::ser::SerializeNamedProduct::end(__prod)
+                #(__prod.serialize_element(Some(#fieldnamestrings), &self.#fieldnames)?;)*
+                __prod.end()
             }
         }
         SatsTypeData::Sum(variants) => {
