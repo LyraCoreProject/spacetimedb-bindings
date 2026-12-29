@@ -37,6 +37,14 @@ fn number(value: &Value) -> Option<u64> {
 }
 
 impl Key {
+    /// The value of a one-column key.
+    pub fn scalar(&self) -> &Value {
+        let Self::Scalar(value) = self else {
+            panic!("expected one column")
+        };
+        value
+    }
+
     fn into_scalar(self) -> Value {
         let Self::Scalar(value) = self else {
             panic!("expected one column")
@@ -44,7 +52,7 @@ impl Key {
         value
     }
 
-    pub fn number(&self) -> Option<u64> {
+    pub(super) fn number(&self) -> Option<u64> {
         match self {
             Self::Scalar(value) => number(value),
             _ => None,

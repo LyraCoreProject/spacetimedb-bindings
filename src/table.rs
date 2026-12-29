@@ -806,8 +806,7 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
         find::<Tbl, Col>(&self.backend, col_val.borrow())
     }
 
-    /// [`Self::find`] without a copy. The row of a saved table stays in memory until a write to that
-    /// table, so this is for content that rarely changes.
+    /// [`Self::find`] without a copy of a row that is already in memory.
     #[inline]
     pub fn find_shared(&self, col_val: impl Borrow<Col::ColType>) -> Option<Rc<Tbl::Row>>
     where
@@ -2145,16 +2144,27 @@ pub(crate) enum RowSource<R: DeserializeOwned> {
     Live(crate::native::live::Scan<R>, fn(&R) -> R),
     #[cfg(not(target_arch = "wasm32"))]
     Saved(std::vec::IntoIter<R>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Held(Rc<[Rc<R>]>, usize, fn(&R) -> R),
 }
 
 impl<R: DeserializeOwned> Rows<R> {
     /// The same rows without a copy of those that the Module already holds in memory.
     pub fn shared(mut self) -> impl Iterator<Item = Rc<R>> {
-        std::iter::from_fn(move || match &mut self.0 {
+        std::iter::from_fn(move || self.next_shared())
+    }
+
+    fn next_shared(&mut self) -> Option<Rc<R>> {
+        match &mut self.0 {
             #[cfg(not(target_arch = "wasm32"))]
             RowSource::Live(rows, _) => rows.next(),
+            #[cfg(not(target_arch = "wasm32"))]
+            RowSource::Held(rows, next, _) => {
+                *next += 1;
+                rows.get(*next - 1).cloned()
+            }
             _ => self.next().map(Rc::new),
-        })
+        }
     }
 }
 
@@ -2167,6 +2177,11 @@ impl<R: DeserializeOwned> Iterator for Rows<R> {
             RowSource::Live(rows, copy) => rows.next().map(|row| copy(&row)),
             #[cfg(not(target_arch = "wasm32"))]
             RowSource::Saved(rows) => rows.next(),
+            #[cfg(not(target_arch = "wasm32"))]
+            RowSource::Held(rows, next, copy) => {
+                *next += 1;
+                rows.get(*next - 1).map(|row| copy(row))
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 mod context;
 mod durable;
 pub(crate) mod handles;
+mod held;
 pub mod live;
 mod world;
 
