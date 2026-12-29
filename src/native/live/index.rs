@@ -97,7 +97,7 @@ pub struct Scan<R> {
 }
 
 impl<R> Scan<R> {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             groups: SmallVec::new(),
             group: 0,
@@ -254,13 +254,16 @@ impl<R> Index<R> {
                     }
                     let changes = self.edits.entry(key.clone()).or_insert_with(Changes::new);
                     changes.inserts.push((pos, (slot, row.clone())));
-                    if let Some(keys) = self.sorted.get_mut() {
-                        keys.insert(key.clone());
-                    }
+                    let sorted = &mut self.sorted;
                     // Reserve now. No allocation or snapshot detachment is safe after commit.
                     self.postings
                         .entry(key)
-                        .or_insert_with(|| Posting::Many(Rc::new(Vec::new())))
+                        .or_insert_with_key(|key| {
+                            if let Some(keys) = sorted.get_mut() {
+                                keys.insert(key.clone());
+                            }
+                            Posting::Many(Rc::new(Vec::new()))
+                        })
                         .prepare(changes.inserts.len());
                 }
             }
