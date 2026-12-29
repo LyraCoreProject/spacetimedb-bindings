@@ -2195,7 +2195,7 @@ pub(crate) enum RowSource<R: DeserializeOwned> {
     Held(Rc<[Rc<R>]>, usize, fn(&R) -> R),
 }
 
-impl<R: DeserializeOwned> Rows<R> {
+impl<R: DeserializeOwned + 'static> Rows<R> {
     /// The same rows without a copy of those that the Module already holds in memory.
     pub fn shared(mut self) -> impl Iterator<Item = Rc<R>> {
         std::iter::from_fn(move || self.next_shared())
@@ -2215,7 +2215,7 @@ impl<R: DeserializeOwned> Rows<R> {
     }
 }
 
-impl<R: DeserializeOwned> Iterator for Rows<R> {
+impl<R: DeserializeOwned + 'static> Iterator for Rows<R> {
     type Item = R;
     fn next(&mut self) -> Option<R> {
         match &mut self.0 {
