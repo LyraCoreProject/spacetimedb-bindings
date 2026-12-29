@@ -82,15 +82,15 @@ mod backend {
 #[cfg(not(feature = "fast"))]
 mod backend {
     use super::*;
-    use spacetimedb::native::live::{Key, Query, Store};
+    use spacetimedb::native::live::{Key, Kind, Query, Store};
 
     pub struct Bench(Store);
 
     impl Bench {
         pub fn new() -> Self {
             let mut store = Store::default();
-            store.mount::<Rows>(0);
-            let mut rows = store.table_mut::<Rows>(0);
+            store.mount(0, Kind::of::<Rows>());
+            let mut rows = Typed(store.table_mut(0));
             for i in 0..ROWS {
                 rows.insert(row(i, i), &mut explicit).unwrap();
             }
@@ -101,8 +101,7 @@ mod backend {
         pub fn run(&mut self, op: Op, r: Row) -> u64 {
             match op {
                 Op::Lookup => {
-                    self.0
-                        .table::<Rows>(0)
+                    Typed(self.0.table(0))
                         .find(0, &Key::from(&r.guid))
                         .unwrap()
                         .unwrap()
@@ -110,17 +109,14 @@ mod backend {
                 }
                 Op::Scan => {
                     let key = Key::tuple([Key::from(&r.area), Key::from(&r.cell)]);
-                    self.0
-                        .table::<Rows>(0)
+                    Typed(self.0.table(0))
                         .scan(2, Query::Point(key))
                         .unwrap()
                         .map(|r| r.payload)
                         .sum()
                 }
                 Op::Update | Op::Undo => {
-                    let value = self
-                        .0
-                        .table_mut::<Rows>(0)
+                    let value = Typed(self.0.table_mut(0))
                         .update(0, r, &mut explicit)
                         .unwrap()
                         .payload;

@@ -3,7 +3,7 @@ mod outcomes;
 type Events = fixture::Handle<true>;
 use fixture::*;
 use spacetimedb::Errno;
-use spacetimedb::native::live::{Key, Query, Store};
+use spacetimedb::native::live::{Key, Kind, Query, Store, typed_ref};
 use spacetimedb_datastore::{
     execution_context::Workload,
     locking_tx_datastore::{
@@ -81,9 +81,9 @@ fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
         events,
         ..
     } = ids;
-    let live = store.table::<Rows>(0);
-    assert_eq!(tx.table_row_count(rows).unwrap(), live.count());
-    assert_eq!(store.count(0).unwrap(), live.count());
+    let live = Typed(store.table(0));
+    assert_eq!(tx.table_row_count(rows).unwrap(), live.0.count());
+    assert_eq!(store.count(0).unwrap(), live.0.count());
     let expected = tx.iter(rows).unwrap().map(read).collect::<Vec<_>>();
     assert_eq!(
         expected,
@@ -117,7 +117,7 @@ fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
         tx.iter(events)
             .unwrap()
             .map(read)
-            .eq(store.table::<Events>(1).iter().map(|r| (*r).clone()))
+            .eq(Typed(store.table(1)).iter().map(|r| (*r).clone()))
     );
 }
 
@@ -177,11 +177,11 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
             .insert_mut_tx(tx, ids.events, &arg)
             .map(|(_, r, _)| read(r))
             .map_err(error);
-        let native = store.table_mut::<Events>(1).insert(row, &mut explicit);
+        let native = Typed(store.table_mut(1)).insert(row, &mut explicit);
         assert_eq!(engine.as_ref(), native.as_deref());
         return;
     }
-    let mut live = store.table_mut::<Rows>(0);
+    let mut live = Typed(store.table_mut(0));
     let key = Key::from(&row.guid);
     let lookup = |tx: &MutTxId| {
         tx.index_scan_point(ids.guid, &row.guid.to_le_bytes())
@@ -240,7 +240,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 spacetimedb_sats::product![row.guid, row.alias, row.area, row.cell, row.payload];
             assert_eq!(
                 db.delete_by_rel_mut_tx(tx, ids.table, [rel]) > 0,
-                live.delete(&row)
+                live.0.delete(&row)
             );
         }
         9 => {
@@ -252,7 +252,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 .map(|r| r.pointer());
             assert_eq!(
                 db.delete_mut_tx(tx, ids.table, hit) > 0,
-                live.delete_unique(0, &key).unwrap()
+                live.0.delete_unique(0, &key).unwrap()
             );
         }
         10 => {
@@ -289,7 +289,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 let pointers = engine.into_iter().map(|r| r.pointer()).collect::<Vec<_>>();
                 assert_eq!(
                     db.delete_mut_tx(tx, ids.table, pointers) as u64,
-                    live.delete_scan(2, query).unwrap()
+                    live.0.delete_scan(2, query).unwrap()
                 );
             }
             let actual = snapshot.map(|r| (*r).clone()).collect::<Vec<_>>();
@@ -301,7 +301,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
 }
 
 fn snapshot(store: &Store) -> Vec<Vec<Row>> {
-    let table = store.table::<Rows>(0);
+    let table = Typed(store.table(0));
     (0..=3)
         .map(|index| {
             table
@@ -317,7 +317,7 @@ thread_local!(static NAMED: std::cell::RefCell<Vec<Row>> = const { std::cell::Re
 
 /// `watch` must have named each row that came or went since `before`. Returns the rows of now.
 fn all_named(store: &Store, before: &[Row], what: &str) -> Vec<Row> {
-    let table = store.table::<Rows>(0);
+    let table = Typed(store.table(0));
     let now: Vec<Row> = table.iter().map(|r| (*r).clone()).collect();
     let named = NAMED.take();
     for (rows, others) in [(before, &now[..]), (&now, before)] {
@@ -358,9 +358,9 @@ fn main() {
     };
     let _ = db.rollback_mut_tx(tx);
     let mut store = Store::default();
-    store.mount::<Rows>(0);
-    store.mount::<Events>(1);
-    store.watch::<Rows>(0, |row| NAMED.with_borrow_mut(|rows| rows.push(row.unwrap().clone())));
+    store.mount(0, Kind::of::<Rows>());
+    store.mount(1, Kind::of::<Events>());
+    store.watch(0, Box::new(|row| NAMED.with_borrow_mut(|rows| rows.push(typed_ref::<Row>(row).clone()))));
     let mut rows = Vec::new();
     let seeds = std::env::args()
         .nth(1)

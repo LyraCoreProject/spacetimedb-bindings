@@ -23,7 +23,7 @@ struct Edit {
     keys_unchanged: bool,
 }
 
-/// The rows of one table. [`super::Typed`] gives them back their type.
+/// The rows of one table.
 pub struct Relation {
     pub(super) kind: &'static Kind,
     pub(super) touched: bool,
@@ -112,11 +112,11 @@ impl Relation {
     }
 
     #[inline]
-    pub(super) fn find(&self, index: usize, key: &Key) -> Result<Option<&AnyRow>, Errno> {
+    pub fn find(&self, index: usize, key: &Key) -> Result<Option<&AnyRow>, Errno> {
         Ok(self.unique(index)?.find(key).map(|entry| &entry.1))
     }
 
-    pub(super) fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
+    pub fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
         let visible = |slot: Slot| self.rows[slot].value.is_some() && !self.inserted(slot);
         let rows = self.index(index)?.scan(query, &visible)?;
         // Locking chains the insert table before the committed index.
@@ -127,7 +127,7 @@ impl Relation {
         })
     }
 
-    pub(super) fn iter(&self) -> Entries {
+    pub fn iter(&self) -> Entries {
         let mut rows = Entries::new();
         // Full scans visit unchanged committed rows, then the insert table.
         for slot in self.visible() {
@@ -230,7 +230,7 @@ impl Relation {
         self.unlink(slot, layer);
     }
 
-    pub(super) fn delete(&mut self, row: &dyn Any) -> bool {
+    pub fn delete(&mut self, row: &dyn Any) -> bool {
         let Some(slot) = self.exact(row) else {
             return false;
         };
@@ -252,7 +252,7 @@ impl Relation {
     }
 
     /// Deletes what a scan found, before any other write.
-    pub(super) fn delete_found(&mut self, rows: &Entries) -> u64 {
+    pub fn delete_found(&mut self, rows: &Entries) -> u64 {
         for &(slot, _) in rows.entries() {
             self.remove(slot);
         }
@@ -272,12 +272,7 @@ impl Relation {
         count
     }
 
-    pub(super) fn upsert(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
-        self.delete_unique(index, &(self.kind.key)(&*row, index))?;
-        self.write(row, None)
-    }
-
-    pub(super) fn update(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
+    pub fn update(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
         let unique = self.unique(index)?;
         let key = (self.kind.key)(&*row, index);
         if let Some(&(slot, _)) = unique.find(&key) {
@@ -296,11 +291,7 @@ impl Relation {
         Err(Errno::NO_SUCH_ROW)
     }
 
-    pub(super) fn write(
-        &mut self,
-        row: AnyRow,
-        previous: Option<(Slot, usize)>,
-    ) -> Result<AnyRow, Errno> {
+    pub fn write(&mut self, row: AnyRow, previous: Option<(Slot, usize)>) -> Result<AnyRow, Errno> {
         let kind = self.kind;
         let (mut old, matched) = previous.unzip();
         let mut keys = SmallVec::<[Key; 4]>::new();
@@ -419,7 +410,7 @@ impl Relation {
         })
     }
 
-    pub(super) fn changes(&self, send: &mut dyn FnMut(Change, &AnyRow)) {
+    pub fn changes(&self, send: &mut dyn FnMut(Change, &AnyRow)) {
         let mut deleted: SmallVec<[usize; 8]> = Self::deleted(&self.rows, &self.edits).collect();
         deleted.sort_unstable();
         for pos in deleted {
@@ -475,7 +466,13 @@ impl Relation {
                 if !commit && let Some(row) = before {
                     if self.rows[slot].value.is_some() {
                         for (i, index) in self.indexes.iter_mut().enumerate() {
-                            index.replace((self.kind.key)(&*row, i), slot, &row, Layer::Undo, Layer::Undo);
+                            index.replace(
+                                (self.kind.key)(&*row, i),
+                                slot,
+                                &row,
+                                Layer::Undo,
+                                Layer::Undo,
+                            );
                         }
                         self.rows[slot].value = Some(row);
                     } else {

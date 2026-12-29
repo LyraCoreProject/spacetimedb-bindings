@@ -1,5 +1,5 @@
-use super::held::Held;
-use super::live::{Change, Mutation, Query, Store};
+use super::held::Answers;
+use super::live::{Change, Kind, Mutation, Query, Store};
 use super::{Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
@@ -19,11 +19,12 @@ pub(super) struct Index {
 
 pub(super) struct Bound {
     pub id: Table,
+    pub kind: &'static Kind,
     pub live: bool,
     pub indexes: Vec<Index>,
     /// Counts the edits of a saved table by this Module, and the end of each call that made one.
     pub edits: u64,
-    pub held: Option<Box<dyn Held>>,
+    pub held: Option<Answers>,
     /// What [`crate::Table::on_change`] asked for on a saved table.
     pub watch: Option<Box<dyn Fn()>>,
 }
@@ -148,12 +149,11 @@ fn status(err: Errno) -> abi::Status {
 }
 
 impl World {
-    pub fn revision<T: crate::Table>(&self) -> u64 {
-        let slot = T::slot();
+    pub fn revision(&self, slot: usize) -> u64 {
         let bound = &self.tables[slot];
         outside_writes()
             + if bound.live {
-                self.store.table::<T>(slot).revision()
+                self.store.table(slot).revision()
             } else {
                 bound.edits
             }
@@ -276,10 +276,13 @@ impl Module for World {
                 };
                 indexes.push(Index { id, types });
             }
-            table.mount(&mut store, slot);
+            if table.live {
+                store.mount(slot, table.kind);
+            }
             slots.insert(id.0, slot);
             tables.push(Bound {
                 id,
+                kind: table.kind,
                 live: table.live,
                 indexes,
                 edits: 0,

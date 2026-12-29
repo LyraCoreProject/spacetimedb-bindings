@@ -4,14 +4,11 @@ mod order;
 mod relation;
 mod row;
 
-pub(crate) use index::Entries;
-pub use index::Scan;
+pub use index::Entries;
 pub use key::{Key, Query};
 pub use relation::Relation;
-use row::{AnyRow, HasKind, Next, typed, typed_ref};
-use std::any::TypeId;
-use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
+pub use row::{AnyRow, Kind, Next, typed, typed_ref};
+use std::any::{Any, TypeId};
 use std::rc::Rc;
 
 use crate::table::SequenceTrigger;
@@ -155,13 +152,16 @@ pub fn decode<R: DeserializeOwned>(mut bytes: &[u8]) -> Result<R, Errno> {
 impl Relation {
     fn edit(&mut self, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
         self.touched = true;
-        let read = self.kind.read;
+        let kind = self.kind;
+        let mut read = |bytes| {
+            let mut row = (kind.read)(bytes)?;
+            let own = Rc::get_mut(&mut row).expect("a new row");
+            (kind.generate)(own, next).map(|()| row)
+        };
         match op {
-            Mutation::Insert(bytes) => self.write(read(bytes, Some(next))?, None).map(|_| 0),
-            Mutation::Update(index, bytes) => {
-                self.update(index, read(bytes, Some(next))?).map(|_| 0)
-            }
-            Mutation::Delete(bytes) => Ok(u64::from(self.delete(&*read(bytes, None)?))),
+            Mutation::Insert(bytes) => self.write(read(bytes)?, None).map(|_| 0),
+            Mutation::Update(index, bytes) => self.update(index, read(bytes)?).map(|_| 0),
+            Mutation::Delete(bytes) => Ok(u64::from(self.delete(&*(kind.read)(bytes)?))),
             Mutation::DeleteScan(index, query) => self.delete_scan(index, query),
             Mutation::Clear => Ok(self.clear()),
         }
@@ -204,91 +204,12 @@ impl Relation {
             return Err(Errno::HOST_CALL_FAILURE);
         }
         let count = self.count();
-        self.write((self.kind.read)(bytes, None)?, None)?;
+        self.write((self.kind.read)(bytes)?, None)?;
         if self.count() == count {
             return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
         self.finish(true);
         Ok(())
-    }
-}
-
-/// A [`Relation`] with the type of its rows, which [`Store`] checked. Nothing else reads typed rows.
-pub struct Typed<S, T> {
-    relation: S,
-    table: PhantomData<T>,
-}
-
-impl<S: Deref<Target = Relation>, T: Table> Typed<S, T> {
-    fn new(relation: S) -> Self {
-        assert!((relation.kind.table)() == TypeId::of::<T>(), "wrong table handle");
-        let table = PhantomData;
-        Self { relation, table }
-    }
-
-    #[inline]
-    pub fn find(&self, index: usize, key: &Key) -> Result<Option<Rc<T::Row>>, Errno> {
-        Ok(self.relation.find(index, key)?.map(|row| typed(row.clone())))
-    }
-
-    pub fn scan(&self, index: usize, query: Query) -> Result<Scan<T::Row>, Errno> {
-        self.relation.scan(index, query).map(Scan::new)
-    }
-
-    pub fn iter(&self) -> Scan<T::Row> {
-        Scan::new(self.relation.iter())
-    }
-}
-
-impl<S: Deref<Target = Relation>, T> Deref for Typed<S, T> {
-    type Target = Relation;
-
-    fn deref(&self) -> &Relation {
-        &self.relation
-    }
-}
-
-impl<S: DerefMut<Target = Relation>, T: Table> Typed<S, T> {
-    pub fn insert(&mut self, mut row: T::Row, next: &mut Next<'_>) -> Result<Rc<T::Row>, Errno> {
-        T::generate(&mut row, next)?;
-        self.relation.write(Rc::new(row), None).map(typed)
-    }
-
-    pub fn update(
-        &mut self,
-        index: usize,
-        mut row: T::Row,
-        next: &mut Next<'_>,
-    ) -> Result<Rc<T::Row>, Errno> {
-        T::generate(&mut row, next)?;
-        self.relation.update(index, Rc::new(row)).map(typed)
-    }
-
-    pub fn upsert(
-        &mut self,
-        index: usize,
-        mut row: T::Row,
-        next: &mut Next<'_>,
-    ) -> Result<Rc<T::Row>, Errno> {
-        T::generate(&mut row, next)?;
-        self.relation.upsert(index, Rc::new(row)).map(typed)
-    }
-
-    pub fn delete(&mut self, row: &T::Row) -> bool {
-        self.relation.delete(row)
-    }
-
-    pub fn delete_unique(&mut self, index: usize, key: &Key) -> Result<bool, Errno> {
-        self.relation.delete_unique(index, key)
-    }
-
-    pub fn delete_scan(&mut self, index: usize, query: Query) -> Result<u64, Errno> {
-        self.relation.delete_scan(index, query)
-    }
-
-    /// Deletes what a scan found, before any other write.
-    pub fn delete_found(&mut self, rows: &Scan<T::Row>) -> u64 {
-        self.relation.delete_found(&rows.entries)
     }
 }
 
@@ -302,13 +223,13 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn mount<T: Table>(&mut self, id: usize) {
+    pub fn mount(&mut self, id: usize, kind: &'static Kind) {
         if id >= self.tables.len() {
             self.tables.resize_with(id + 1, || None);
             self.empty.resize(id + 1, false);
         }
         assert!(self.tables[id].is_none(), "duplicate live table number");
-        self.tables[id] = Some(Relation::new(T::KIND));
+        self.tables[id] = Some(Relation::new(kind));
     }
 
     fn get(&self, id: usize) -> Result<&Relation, Errno> {
@@ -317,19 +238,20 @@ impl Store {
     }
 
     #[inline]
-    pub fn table<T: Table>(&self, id: usize) -> Typed<&Relation, T> {
-        Typed::new(self.get(id).expect("unbound table handle"))
+    pub fn table(&self, id: usize) -> &Relation {
+        self.get(id).expect("unbound table handle")
     }
 
+    /// For a write.
     #[inline]
-    pub fn table_mut<T: Table>(&mut self, id: usize) -> Typed<&mut Relation, T> {
+    pub fn table_mut(&mut self, id: usize) -> &mut Relation {
         self.empty[id] = false;
         let table = self.tables[id].as_mut().expect("unbound table handle");
         if !table.touched {
             self.touched.push(id);
             table.touched = true;
         }
-        Typed::new(table)
+        table
     }
 
     /// The sum of the revisions of all tables.
@@ -337,9 +259,8 @@ impl Store {
         self.tables.iter().flatten().map(|table| table.revision()).sum()
     }
 
-    pub fn watch<T: Table>(&mut self, id: usize, changed: fn(Option<&T::Row>)) {
-        let table = self.tables[id].as_mut().expect("unbound table handle");
-        table.watch(Box::new(move |row| changed(Some(typed_ref(row)))));
+    pub fn watch(&mut self, id: usize, changed: Box<dyn Fn(&dyn Any)>) {
+        self.tables[id].as_mut().expect("unbound table handle").watch(changed);
     }
 
     pub fn count(&self, id: usize) -> Result<u64, Errno> {
