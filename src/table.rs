@@ -1963,6 +1963,15 @@ impl<T: DeserializeOwned> TableIter<T> {
         }
     }
 
+    #[inline]
+    fn decode_row(&self) -> T {
+        let bytes = self.reader.buf.as_slice();
+        let mut remaining = &bytes[self.reader.pos.get()..];
+        let row = bsatn::from_reader(&mut remaining).expect("Failed to decode row!");
+        self.reader.pos.set(bytes.len() - remaining.len());
+        row
+    }
+
     fn is_exhausted(&self) -> bool {
         (&self.reader).remaining() == 0 && self.inner.is_exhausted()
     }
@@ -1974,7 +1983,7 @@ impl<T: DeserializeOwned> Iterator for TableIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         // If we currently have some bytes in the buffer to still decode, do that.
         if (&self.reader).remaining() > 0 {
-            let row = bsatn::from_reader(&mut &self.reader).expect("Failed to decode row!");
+            let row = self.decode_row();
             return Some(row);
         }
 
@@ -1994,7 +2003,7 @@ impl<T: DeserializeOwned> Iterator for TableIter<T> {
                 }
 
                 if (&self.reader).remaining() > 0 {
-                    let row = bsatn::from_reader(&mut &self.reader).expect("Failed to decode row!");
+                    let row = self.decode_row();
                     return Some(row);
                 }
             },
