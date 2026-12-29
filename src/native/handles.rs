@@ -59,6 +59,22 @@ pub fn revision<T: Table>() -> u64 {
     with(|a| a.world.revision::<T>())
 }
 
+/// Grows with each write to a table by this Module, for a check that some work wrote nothing.
+pub fn writes() -> u64 {
+    with(|a| a.world.store.revision() + a.world.tables.iter().map(|bound| bound.edits).sum::<u64>())
+}
+
+pub fn on_change<T: Table>(changed: fn(Option<&T::Row>)) {
+    with(|a| {
+        let bound = &mut a.world.tables[T::slot()];
+        if bound.live {
+            a.world.store.watch::<T>(T::slot(), changed);
+        } else {
+            bound.watch = Some(Box::new(move || changed(None)));
+        }
+    })
+}
+
 pub fn count(id: TableId) -> Result<u64, Errno> {
     with(|a| {
         let slot = *a.world.slots.get(&id.0).ok_or(Errno::NO_SUCH_TABLE)?;

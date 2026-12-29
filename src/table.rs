@@ -359,6 +359,20 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
         None
     }
 
+    /// From now on `changed` gets each row of a live table before and after a write, and again when
+    /// the write is undone. A saved table names no rows: it passes `None` for each write and at the
+    /// end of a call that wrote. `changed` must not use a table. A second call replaces the first.
+    /// `false` where the Module cannot know of every write. [`native::outside_write`] calls nothing.
+    fn on_change(&self, changed: fn(Option<&Self::Row>)) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            handles::on_change::<Self>(changed);
+            return true;
+        }
+        let _ = changed;
+        false
+    }
+
     /// Returns the number of rows in this table.
     ///
     /// This reads datastore metadata, so it runs in constant time.

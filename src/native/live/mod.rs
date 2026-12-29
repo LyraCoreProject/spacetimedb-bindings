@@ -140,6 +140,7 @@ type Sink<'a> = dyn FnMut(Change, &[u8]) -> Result<(), Errno> + 'a;
 trait Erased: Any {
     fn finish(&mut self, commit: bool);
     fn count(&self) -> u64;
+    fn revision(&self) -> u64;
     fn distinct(&self, index: usize) -> Result<u64, Errno>;
     fn edit(
         &mut self,
@@ -170,6 +171,10 @@ impl<T: Table> Erased for Relation<T> {
 
     fn count(&self) -> u64 {
         self.count()
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision()
     }
 
     fn distinct(&self, index: usize) -> Result<u64, Errno> {
@@ -279,6 +284,17 @@ impl Store {
             table.touched = true;
         }
         table
+    }
+
+    /// The sum of the revisions of all tables.
+    pub fn revision(&self) -> u64 {
+        self.tables.iter().flatten().map(|table| table.revision()).sum()
+    }
+
+    pub fn watch<T: Table>(&mut self, id: usize, changed: fn(Option<&T::Row>)) {
+        let table: &mut dyn Any = self.tables[id].as_deref_mut().expect("unbound table handle");
+        let table = table.downcast_mut::<Relation<T>>();
+        table.expect("wrong table handle").watch(changed);
     }
 
     pub fn count(&self, id: usize) -> Result<u64, Errno> {

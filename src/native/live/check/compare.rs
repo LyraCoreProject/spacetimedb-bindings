@@ -313,6 +313,21 @@ fn snapshot(store: &Store) -> Vec<Vec<Row>> {
         .collect()
 }
 
+thread_local!(static NAMED: std::cell::RefCell<Vec<Row>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// `watch` must have named each row that came or went since `before`. Returns the rows of now.
+fn all_named(store: &Store, before: &[Row], what: &str) -> Vec<Row> {
+    let table = store.table::<Rows>(0);
+    let now: Vec<Row> = table.iter().map(|r| (*r).clone()).collect();
+    let named = NAMED.take();
+    for (rows, others) in [(before, &now[..]), (&now, before)] {
+        for row in rows.iter().filter(|row| !others.contains(row)) {
+            assert!(named.contains(row), "{what} did not name {row:?}");
+        }
+    }
+    now
+}
+
 fn main() {
     let db = Locking::bootstrap(Identity::ZERO, PagePool::new_for_test()).unwrap();
     let mut tx = begin(&db);
@@ -345,6 +360,8 @@ fn main() {
     let mut store = Store::default();
     store.mount::<Rows>(0);
     store.mount::<Events>(1);
+    store.watch::<Rows>(0, |row| NAMED.with_borrow_mut(|rows| rows.push(row.unwrap().clone())));
+    let mut rows = Vec::new();
     let seeds = std::env::args()
         .nth(1)
         .map_or(2048, |n| n.parse::<u64>().unwrap());
@@ -356,6 +373,7 @@ fn main() {
             verify(&tx, &store, ids);
             for _ in 0..24 {
                 step(&db, &mut tx, ids, &mut store, &mut rng);
+                rows = all_named(&store, &rows, "a write");
                 verify(&tx, &store, ids);
             }
             if call == 1 || call == 2 {
@@ -370,6 +388,7 @@ fn main() {
                 store.undo();
                 store.undo();
                 assert_eq!(before, snapshot(&store), "undo at seed {seed}");
+                rows = all_named(&store, &rows, "an undo");
             } else {
                 let (_, delta, _, _) = db.commit_mut_tx(tx).unwrap().unwrap();
                 for (id, table) in [(0, table), (1, events)] {

@@ -23,6 +23,8 @@ pub(super) struct Bound {
     /// Counts the edits of a saved table by this Module, and the end of each call that made one.
     pub edits: u64,
     pub held: Option<Box<dyn Held>>,
+    /// What [`crate::Table::on_change`] asked for on a saved table.
+    pub watch: Option<Box<dyn Fn()>>,
 }
 
 pub(super) struct World {
@@ -53,6 +55,15 @@ pub(super) fn outside_writes() -> u64 {
     OUTSIDE_WRITES.get()
 }
 
+impl Bound {
+    fn edited(&mut self) {
+        self.edits += 1;
+        if let Some(changed) = &self.watch {
+            changed();
+        }
+    }
+}
+
 impl Active<'_> {
     pub fn edit(
         &mut self,
@@ -65,7 +76,7 @@ impl Active<'_> {
             self.world.edited.push(slot);
         }
         let bound = &mut self.world.tables[slot];
-        bound.edits += 1;
+        bound.edited();
         self.ctx.edit(bound.id, kind, scan, row)
     }
 
@@ -153,7 +164,7 @@ impl World {
     fn end_edits(&mut self) {
         for slot in self.edited.drain(..) {
             let bound = &mut self.tables[slot];
-            bound.edits += 1;
+            bound.edited();
             if let Some(held) = &mut bound.held {
                 held.end_call();
             }
@@ -259,6 +270,7 @@ impl Module for World {
                 indexes,
                 edits: 0,
                 held: None,
+                watch: None,
             });
         }
         if !names.is_empty() || !ids.is_empty() {
