@@ -32,7 +32,7 @@ jobs:
       # deps and the other files of ui compare with the workspace and the compiler of SpacetimeDB.
       - name: Run the tests
         run: |
-          cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test changes --test fields --test 'registry*'
+          cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test changes --test home --test fields --test 'registry*'
           cargo test --test ui -- ui trybuild=too_many_indexes
       - name: Build the sample rules
         if: ${{ !cancelled() }}
