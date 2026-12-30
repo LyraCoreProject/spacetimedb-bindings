@@ -1,5 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
-use crate::native::{handles, live::LiveTable as NativeTable};
+use crate::native::{
+    handles,
+    live::{LiveTable as NativeTable, typed},
+};
 
 #[cfg(target_arch = "wasm32")]
 pub trait NativeTable {}
@@ -2183,16 +2186,12 @@ impl<T: DeserializeOwned> Iterator for TableIter<T> {
 }
 
 /// The rows of one scan.
-pub struct Rows<R: DeserializeOwned>(pub(crate) RowSource<R>);
+pub struct Rows<R: DeserializeOwned + 'static>(pub(crate) RowSource<R>);
 
-pub(crate) enum RowSource<R: DeserializeOwned> {
+pub(crate) enum RowSource<R: DeserializeOwned + 'static> {
     Encoded(TableIter<R>),
     #[cfg(not(target_arch = "wasm32"))]
-    Live(crate::native::live::Scan<R>, fn(&R) -> R),
-    #[cfg(not(target_arch = "wasm32"))]
-    Saved(std::vec::IntoIter<R>),
-    #[cfg(not(target_arch = "wasm32"))]
-    Held(Rc<[Rc<R>]>, usize, fn(&R) -> R),
+    Native(handles::Found, fn(&R) -> R),
 }
 
 impl<R: DeserializeOwned + 'static> Rows<R> {
@@ -2204,12 +2203,7 @@ impl<R: DeserializeOwned + 'static> Rows<R> {
     fn next_shared(&mut self) -> Option<Rc<R>> {
         match &mut self.0 {
             #[cfg(not(target_arch = "wasm32"))]
-            RowSource::Live(rows, _) => rows.next(),
-            #[cfg(not(target_arch = "wasm32"))]
-            RowSource::Held(rows, next, _) => {
-                *next += 1;
-                rows.get(*next - 1).cloned()
-            }
+            RowSource::Native(rows, _) => rows.next().map(typed),
             _ => self.next().map(Rc::new),
         }
     }
@@ -2221,14 +2215,7 @@ impl<R: DeserializeOwned + 'static> Iterator for Rows<R> {
         match &mut self.0 {
             RowSource::Encoded(rows) => rows.next(),
             #[cfg(not(target_arch = "wasm32"))]
-            RowSource::Live(rows, copy) => rows.next().map(|row| copy(&row)),
-            #[cfg(not(target_arch = "wasm32"))]
-            RowSource::Saved(rows) => rows.next(),
-            #[cfg(not(target_arch = "wasm32"))]
-            RowSource::Held(rows, next, copy) => {
-                *next += 1;
-                rows.get(*next - 1).map(|row| copy(row))
-            }
+            RowSource::Native(rows, copy) => rows.next().map(|row| handles::owned(row, *copy)),
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::fixture::*;
 use crate::{Events, begin, snapshot};
 use spacetimedb::Errno;
-use spacetimedb::native::live::{Change, Key, Query, Store, generate};
+use spacetimedb::native::live::{Change, Key, Kind, Query, Store, generate, typed_ref};
 use spacetimedb_datastore::locking_tx_datastore::datastore::Locking;
 use spacetimedb_datastore::traits::MutTx;
 use spacetimedb_primitives::SequenceId;
@@ -19,8 +19,8 @@ fn row(guid: u64) -> Row {
 
 fn world() -> Store {
     let mut store = Store::default();
-    store.mount::<Rows>(0);
-    store.mount::<Events>(1);
+    store.mount(0, Kind::of::<Rows>());
+    store.mount(1, Kind::of::<Events>());
     store
 }
 
@@ -35,18 +35,18 @@ pub fn sequence(db: &Locking, sequence: SequenceId) {
             assert!(issued.replace(id).is_none());
             Ok(id)
         };
-        let r = store.table_mut::<Rows>(0).insert(row(0), next).unwrap();
+        let r = Typed(store.table_mut(0)).insert(row(0), next).unwrap();
         assert_eq!(Some(i128::from(r.guid)), issued);
         store.undo();
         let _ = db.rollback_mut_tx(tx);
     }
     let fail = &mut |_| Err(Errno::AUTO_INC_OVERFLOW);
-    let table = store.table_mut::<Rows>(0);
+    let mut table = Typed(store.table_mut(0));
     assert_eq!(
         table.insert(row(0), fail).unwrap_err(),
         Errno::AUTO_INC_OVERFLOW
     );
-    assert_eq!(table.count(), 0);
+    assert_eq!(table.0.count(), 0);
     let mut byte = 0u8;
     generate(&mut byte, 1, &mut |_| Ok(257)).unwrap();
     assert_eq!(byte, 1);
@@ -58,14 +58,13 @@ pub fn sequence(db: &Locking, sequence: SequenceId) {
 pub fn snapshots() {
     let mut store = world();
     for i in 1..=20 {
-        store
-            .table_mut::<Rows>(0)
+        Typed(store.table_mut(0))
             .insert(row(i), &mut explicit)
             .unwrap();
     }
     store.finish();
     let before = snapshot(&store);
-    let table = store.table_mut::<Rows>(0);
+    let mut table = Typed(store.table_mut(0));
     let query = Query::Point(Key::from(&1u8));
     let mut old = table.scan(3, query.clone()).unwrap();
     let mut all = table.iter();
@@ -83,8 +82,8 @@ pub fn snapshots() {
     assert_eq!(before, snapshot(&store));
 
     // A deletion shifts every later posting. Exercise both replacement and undo.
-    let table = store.table_mut::<Rows>(0);
-    table.delete(&row(1));
+    let mut table = Typed(store.table_mut(0));
+    table.0.delete(&row(1));
     table
         .update(
             0,
@@ -108,7 +107,7 @@ pub fn snapshots() {
     assert_eq!(before, snapshot(&store));
 
     // Undo must vacate both new keys before either original key is restored.
-    let table = store.table_mut::<Rows>(0);
+    let mut table = Typed(store.table_mut(0));
     for (guid, alias) in [(1, 21), (2, 1), (1, 2)] {
         table
             .update(0, Row { alias, ..row(guid) }, &mut explicit)
@@ -121,8 +120,7 @@ pub fn snapshots() {
     store.clear(0).unwrap();
     store.finish();
     for i in 21..=40 {
-        store
-            .table_mut::<Rows>(0)
+        Typed(store.table_mut(0))
             .insert(row(i), &mut explicit)
             .unwrap();
     }
@@ -135,9 +133,9 @@ pub fn snapshots() {
             .map(|r| r.guid)
             .eq((1..=20).filter(|&i| i != 2))
     );
-    let table = store.table_mut::<Rows>(0);
-    assert_eq!(table.distinct(2).unwrap(), 1);
-    assert_eq!(table.delete_scan(3, query).unwrap(), 20);
+    let mut table = Typed(store.table_mut(0));
+    assert_eq!(table.0.distinct(2).unwrap(), 1);
+    assert_eq!(table.0.delete_scan(3, query).unwrap(), 20);
     store.undo();
     assert_eq!(store.count(0).unwrap(), 20);
 
@@ -145,13 +143,12 @@ pub fn snapshots() {
     store.export(0, &mut |bytes| copy.import(0, bytes)).unwrap();
     assert!(copy.touched().is_empty());
     // Import rebuilds equal-key groups in the physical order of the export.
-    let rows = store
-        .table::<Rows>(0)
+    let rows = Typed(store.table(0))
         .iter()
         .map(|r| (*r).clone())
         .collect::<Vec<_>>();
     assert!(
-        copy.table::<Rows>(0)
+        Typed(copy.table(0))
             .iter()
             .map(|r| (*r).clone())
             .eq(rows.iter().cloned())
@@ -164,12 +161,14 @@ pub fn snapshots() {
     let mut malformed = spacetimedb::sats::bsatn::to_vec(&row(42)).unwrap();
     malformed.push(0);
     assert_eq!(copy.import(0, &malformed), Err(Errno::BSATN_DECODE_ERROR));
-    let rows = copy.table_mut::<Rows>(0);
+    let mut rows = Typed(copy.table_mut(0));
     rows.upsert(0, row(21), &mut explicit).unwrap();
-    rows.changes(|_, _| panic!("identical reinsertion should cancel"));
-    rows.delete(&row(21));
+    rows.0
+        .changes(&mut |_, _| panic!("identical reinsertion should cancel"));
+    rows.0.delete(&row(21));
     let mut deleted = Vec::new();
-    rows.changes(|kind, r| deleted.push((kind, r.guid)));
+    rows.0
+        .changes(&mut |kind, r| deleted.push((kind, typed_ref::<Row>(&**r).guid)));
     assert_eq!(deleted, [(Change::Removed, 21)]);
     copy.finish();
     assert_eq!(copy.count(0).unwrap(), 19);
@@ -178,7 +177,7 @@ pub fn snapshots() {
 
 pub fn bounds() {
     let mut store = world();
-    let table = store.table_mut::<Rows>(0);
+    let mut table = Typed(store.table_mut(0));
     for (i, cell) in [i32::MIN, -1, 0, i32::MAX].into_iter().enumerate() {
         for area in 0..3 {
             let guid = 1 + 3 * i as u64 + area as u64;
@@ -219,14 +218,16 @@ pub fn bsatn_edits() {
         .edit(0, Mutation::Insert(&original), &mut explicit)
         .unwrap();
     store.finish();
-    let table = store.table_mut::<Rows>(0);
+    let mut table = Typed(store.table_mut(0));
     table
         .update(1, Row { guid: 2, ..row(1) }, &mut explicit)
         .unwrap();
     table.update(0, row(2), &mut explicit).unwrap();
     table.insert(row(1), &mut explicit).unwrap();
     let mut net = Vec::new();
-    table.changes(|kind, row| net.push((kind, row.guid)));
+    table
+        .0
+        .changes(&mut |kind, row| net.push((kind, typed_ref::<Row>(&**row).guid)));
     assert_eq!(net, [(Change::Added, 2)]);
     store.undo();
 

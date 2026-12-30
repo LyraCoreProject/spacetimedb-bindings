@@ -1,4 +1,4 @@
-use super::row::{AnyRow, typed};
+use super::row::AnyRow;
 use super::{Key, Query};
 use crate::Errno;
 use crate::table::{IndexAlgo, IndexDesc};
@@ -6,7 +6,6 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
-use std::marker::PhantomData;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use std::rc::Rc;
 
@@ -89,33 +88,6 @@ impl Changes {
         }
     }
 }
-
-/// The rows of a scan with their type.
-pub struct Scan<R> {
-    pub(super) entries: Entries,
-    row: PhantomData<R>,
-}
-
-impl<R: 'static> Scan<R> {
-    pub(crate) fn new(entries: Entries) -> Self {
-        let row = PhantomData;
-        Self { entries, row }
-    }
-}
-
-impl<R: 'static> Iterator for Scan<R> {
-    type Item = Rc<R>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.entries.next().map(typed)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.entries.size_hint()
-    }
-}
-
-impl<R: 'static> ExactSizeIterator for Scan<R> {}
 
 /// A point scan retains one posting. Writers detach only the postings still in use.
 pub struct Entries {

@@ -1,8 +1,12 @@
-use spacetimedb::native::live::{Key, LiveTable, generate};
+use spacetimedb::native::live::{
+    self, AnyRow, Entries, Key, LiveTable, Next, Query, Relation, generate,
+};
 use spacetimedb::table::{ColumnDefault, IndexAlgo, IndexDesc, TableHandleBackend, TableInternal};
 use spacetimedb::{
     AutoIncOverflow, Errno, SpacetimeType, Table, TableId, UniqueConstraintViolation,
 };
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 #[derive(SpacetimeType, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Row {
@@ -96,4 +100,55 @@ pub type Rows = Handle<false>;
 
 pub fn explicit(_: u16) -> Result<i128, Errno> {
     panic!("unexpected sequence request")
+}
+
+/// A table of the store with the type of its rows.
+pub struct Typed<S>(pub S);
+
+type TypedRows = std::iter::Map<Entries, fn(AnyRow) -> Rc<Row>>;
+
+impl<S: Deref<Target = Relation>> Typed<S> {
+    pub fn find(&self, index: usize, key: &Key) -> Result<Option<Rc<Row>>, Errno> {
+        Ok(self.0.find(index, key)?.cloned().map(live::typed))
+    }
+
+    pub fn scan(&self, index: usize, query: Query) -> Result<TypedRows, Errno> {
+        Ok(self.0.scan(index, query)?.map(live::typed))
+    }
+
+    pub fn iter(&self) -> TypedRows {
+        self.0.iter().map(live::typed)
+    }
+}
+
+impl<S: DerefMut<Target = Relation>> Typed<S> {
+    fn new_row(mut row: Row, next: &mut Next<'_>) -> Result<AnyRow, Errno> {
+        Rows::generate(&mut row, next)?;
+        Ok(Rc::new(row))
+    }
+
+    pub fn insert(&mut self, row: Row, next: &mut Next<'_>) -> Result<Rc<Row>, Errno> {
+        let row = Self::new_row(row, next)?;
+        self.0.write(row, None).map(live::typed)
+    }
+
+    pub fn update(
+        &mut self,
+        index: usize,
+        row: Row,
+        next: &mut Next<'_>,
+    ) -> Result<Rc<Row>, Errno> {
+        let row = Self::new_row(row, next)?;
+        self.0.update(index, row).map(live::typed)
+    }
+
+    pub fn upsert(
+        &mut self,
+        index: usize,
+        row: Row,
+        next: &mut Next<'_>,
+    ) -> Result<Rc<Row>, Errno> {
+        self.0.delete_unique(index, &Rows::key(&row, index))?;
+        self.insert(row, next)
+    }
 }

@@ -4,11 +4,12 @@ mod order;
 mod relation;
 mod row;
 
-pub(crate) use index::Entries;
-pub use index::Scan;
+pub use index::Entries;
 pub use key::{Key, Query};
 pub use relation::Relation;
+pub use row::{AnyRow, Kind, Next, typed, typed_ref};
 use std::any::{Any, TypeId};
+use std::rc::Rc;
 
 use crate::table::SequenceTrigger;
 use crate::{DeserializeOwned, Errno, Serialize, Table, bsatn};
@@ -139,25 +140,6 @@ pub enum Mutation<'a> {
 
 type Sink<'a> = dyn FnMut(Change, &[u8]) -> Result<(), Errno> + 'a;
 
-trait Erased: Any {
-    fn finish(&mut self, commit: bool);
-    fn count(&self) -> u64;
-    fn revision(&self) -> u64;
-    fn distinct(&self, index: usize) -> Result<u64, Errno>;
-    fn edit(
-        &mut self,
-        op: Mutation<'_>,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<u64, Errno>;
-    fn emit(&self, sink: &mut Sink<'_>) -> Result<(), Errno>;
-    fn scan(
-        &self,
-        filter: Option<(usize, Query)>,
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>,
-    ) -> Result<(), Errno>;
-    fn import(&mut self, bytes: &[u8]) -> Result<(), Errno>;
-}
-
 pub fn decode<R: DeserializeOwned>(mut bytes: &[u8]) -> Result<R, Errno> {
     let row = bsatn::from_reader(&mut bytes).map_err(|_| Errno::BSATN_DECODE_ERROR)?;
     if !bytes.is_empty() {
@@ -166,33 +148,20 @@ pub fn decode<R: DeserializeOwned>(mut bytes: &[u8]) -> Result<R, Errno> {
     Ok(row)
 }
 
-impl<T: Table> Erased for Relation<T> {
-    fn finish(&mut self, commit: bool) {
-        self.finish(commit);
-    }
-
-    fn count(&self) -> u64 {
-        self.count()
-    }
-
-    fn revision(&self) -> u64 {
-        self.revision()
-    }
-
-    fn distinct(&self, index: usize) -> Result<u64, Errno> {
-        self.distinct(index)
-    }
-
-    fn edit(
-        &mut self,
-        op: Mutation<'_>,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
-    ) -> Result<u64, Errno> {
+/// The work of callers that only have BSATN.
+impl Relation {
+    fn edit(&mut self, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
         self.touched = true;
+        let kind = self.kind;
+        let mut read = |bytes| {
+            let mut row = (kind.read)(bytes)?;
+            let own = Rc::get_mut(&mut row).expect("a new row");
+            (kind.generate)(own, next).map(|()| row)
+        };
         match op {
-            Mutation::Insert(bytes) => self.insert(decode(bytes)?, next).map(|_| 0),
-            Mutation::Update(index, bytes) => self.update(index, decode(bytes)?, next).map(|_| 0),
-            Mutation::Delete(bytes) => Ok(u64::from(self.delete(&decode(bytes)?))),
+            Mutation::Insert(bytes) => self.write(read(bytes)?, None).map(|_| 0),
+            Mutation::Update(index, bytes) => self.update(index, read(bytes)?).map(|_| 0),
+            Mutation::Delete(bytes) => Ok(u64::from(self.delete(&*(kind.read)(bytes)?))),
             Mutation::DeleteScan(index, query) => self.delete_scan(index, query),
             Mutation::Clear => Ok(self.clear()),
         }
@@ -201,25 +170,25 @@ impl<T: Table> Erased for Relation<T> {
     fn emit(&self, sink: &mut Sink<'_>) -> Result<(), Errno> {
         let mut buf = Vec::with_capacity(1_000);
         let mut result = Ok(());
-        self.changes(|kind, row| {
+        self.changes(&mut |kind, row| {
             if result.is_ok() {
                 buf.clear();
-                bsatn::to_writer(&mut buf, row).unwrap();
+                (self.kind.write)(&**row, &mut buf);
                 result = sink(kind, &buf);
             }
         });
         result
     }
 
-    fn scan(
+    fn send(
         &self,
         filter: Option<(usize, Query)>,
         sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let mut buf = Vec::new();
-        let mut visit = |row: &T::Row| {
+        let mut visit = |row: &AnyRow| {
             buf.clear();
-            bsatn::to_writer(&mut buf, row).unwrap();
+            (self.kind.write)(&**row, &mut buf);
             sink(&buf)
         };
         let mut scan = match filter {
@@ -231,11 +200,11 @@ impl<T: Table> Erased for Relation<T> {
     }
 
     fn import(&mut self, bytes: &[u8]) -> Result<(), Errno> {
-        if T::IS_EVENT || self.touched {
+        if self.kind.event || self.touched {
             return Err(Errno::HOST_CALL_FAILURE);
         }
         let count = self.count();
-        self.write(decode(bytes)?, None)?;
+        self.write((self.kind.read)(bytes)?, None)?;
         if self.count() == count {
             return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
@@ -247,44 +216,37 @@ impl<T: Table> Erased for Relation<T> {
 /// One writer owns this store. The first write begins a call, finish or undo ends it.
 #[derive(Default)]
 pub struct Store {
-    tables: Vec<Option<Box<dyn Erased>>>,
+    tables: Vec<Option<Relation>>,
     touched: Vec<usize>,
     /// Tables that a read found empty, saved ones too. A write, a commit and an undo end that.
     pub empty: Vec<bool>,
 }
 
 impl Store {
-    pub fn mount<T: Table>(&mut self, id: usize) {
+    pub fn mount(&mut self, id: usize, kind: &'static Kind) {
         if id >= self.tables.len() {
             self.tables.resize_with(id + 1, || None);
             self.empty.resize(id + 1, false);
         }
         assert!(self.tables[id].is_none(), "duplicate live table number");
-        self.tables[id] = Some(Box::new(Relation::<T>::new()));
+        self.tables[id] = Some(Relation::new(kind));
     }
 
-    fn get(&self, id: usize) -> Result<&dyn Erased, Errno> {
-        self.tables
-            .get(id)
-            .and_then(Option::as_deref)
-            .ok_or(Errno::NO_SUCH_TABLE)
-    }
-
-    #[inline]
-    pub fn table<T: Table>(&self, id: usize) -> &Relation<T> {
-        let table: &dyn Any = self.get(id).expect("unbound table handle");
-        table.downcast_ref().expect("wrong table handle")
+    fn get(&self, id: usize) -> Result<&Relation, Errno> {
+        let table = self.tables.get(id).and_then(Option::as_ref);
+        table.ok_or(Errno::NO_SUCH_TABLE)
     }
 
     #[inline]
-    pub fn table_mut<T: Table>(&mut self, id: usize) -> &mut Relation<T> {
+    pub fn table(&self, id: usize) -> &Relation {
+        self.get(id).expect("unbound table handle")
+    }
+
+    /// For a write.
+    #[inline]
+    pub fn table_mut(&mut self, id: usize) -> &mut Relation {
         self.empty[id] = false;
-        let table: &mut dyn Any = self.tables[id]
-            .as_deref_mut()
-            .expect("unbound table handle");
-        let table = table
-            .downcast_mut::<Relation<T>>()
-            .expect("wrong table handle");
+        let table = self.tables[id].as_mut().expect("unbound table handle");
         if !table.touched {
             self.touched.push(id);
             table.touched = true;
@@ -297,10 +259,8 @@ impl Store {
         self.tables.iter().flatten().map(|table| table.revision()).sum()
     }
 
-    pub fn watch<T: Table>(&mut self, id: usize, changed: fn(Option<&T::Row>)) {
-        let table: &mut dyn Any = self.tables[id].as_deref_mut().expect("unbound table handle");
-        let table = table.downcast_mut::<Relation<T>>();
-        table.expect("wrong table handle").watch(changed);
+    pub fn watch(&mut self, id: usize, changed: Box<dyn Fn(&dyn Any)>) {
+        self.tables[id].as_mut().expect("unbound table handle").watch(changed);
     }
 
     pub fn count(&self, id: usize) -> Result<u64, Errno> {
@@ -319,12 +279,12 @@ impl Store {
         &mut self,
         id: usize,
         op: Mutation<'_>,
-        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
+        next: &mut Next<'_>,
     ) -> Result<u64, Errno> {
         let table = self
             .tables
             .get_mut(id)
-            .and_then(Option::as_deref_mut)
+            .and_then(Option::as_mut)
             .ok_or(Errno::NO_SUCH_TABLE)?;
         self.empty[id] = false;
         if !self.touched.contains(&id) {
@@ -346,7 +306,7 @@ impl Store {
         id: usize,
         sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.get(id)?.scan(None, sink)
+        self.get(id)?.send(None, sink)
     }
 
     pub fn scan(
@@ -356,7 +316,7 @@ impl Store {
         query: Query,
         sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.get(id)?.scan(Some((index, query)), sink)
+        self.get(id)?.send(Some((index, query)), sink)
     }
 
     /// Load into a fresh generation, skipping sequences and subscription output.
@@ -367,7 +327,7 @@ impl Store {
         let table = self
             .tables
             .get_mut(id)
-            .and_then(Option::as_deref_mut)
+            .and_then(Option::as_mut)
             .ok_or(Errno::NO_SUCH_TABLE)?;
         self.empty[id] = false;
         table.import(bytes)
@@ -376,7 +336,7 @@ impl Store {
     fn end(&mut self, commit: bool) {
         for id in self.touched.drain(..) {
             self.empty[id] = false;
-            self.tables[id].as_deref_mut().unwrap().finish(commit);
+            self.tables[id].as_mut().unwrap().finish(commit);
         }
     }
 

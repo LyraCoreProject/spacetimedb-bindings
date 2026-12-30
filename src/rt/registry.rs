@@ -1,5 +1,5 @@
 use super::{Args, ModuleBuilder, Reducer, ReducerContext, SerDeArgs, DESCRIBERS};
-use crate::native::live::Store;
+use crate::native::live::Kind;
 use convert_case::{Case, Casing};
 pub use inventory::submit;
 use spacetimedb_lib::db::raw_def::v10::{
@@ -12,18 +12,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 type Call = fn(&ReducerContext, &[u8]) -> Result<(), CallError>;
-type Mount = fn(&mut Store, usize);
 
 #[doc(hidden)]
 pub enum Item {
     Schema,
     Reducer(&'static str, Call),
-    Table(&'static str, Mount),
+    Table(&'static Kind),
 }
 
 impl Item {
     pub const fn table<T: crate::Table>() -> Self {
-        Self::Table(T::TABLE_NAME, Store::mount::<T>)
+        Self::Table(Kind::of::<T>())
     }
 }
 
@@ -63,15 +62,7 @@ pub struct TableRegistration {
     /// Stored names in TableInternal::INDEXES order.
     pub stored_indexes: Vec<String>,
     pub live: bool,
-    mount: Mount,
-}
-
-impl TableRegistration {
-    pub fn mount(&self, store: &mut Store, id: usize) {
-        if self.live {
-            (self.mount)(store, id);
-        }
-    }
+    pub kind: &'static Kind,
 }
 
 pub struct Registry {
@@ -153,7 +144,8 @@ impl Registry {
                     }
                     calls.push(call);
                 }
-                Item::Table(source_name, mount) => {
+                Item::Table(kind) => {
+                    let source_name = kind.name;
                     let table = definitions
                         .next()
                         .ok_or_else(|| format!("unexpected table {source_name}"))?;
@@ -175,7 +167,7 @@ impl Registry {
                         stored_indexes: indexes,
                         live: table.is_event || stored_name.starts_with("volatile_"),
                         stored_name,
-                        mount,
+                        kind,
                     });
                 }
             }
