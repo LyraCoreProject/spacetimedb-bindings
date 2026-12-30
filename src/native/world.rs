@@ -172,7 +172,7 @@ impl World {
         let bound = &self.tables[slot];
         self.outside
             + if bound.live {
-                self.store.table(slot).revision()
+                self.store.revision_of(slot)
             } else {
                 bound.edits
             }
@@ -302,6 +302,8 @@ impl Module for World {
             }
             if table.live {
                 store.mount(slot, table.kind);
+            } else {
+                assert!(table.kind.home.is_none(), "{} is saved and cannot have a home", table.kind.name);
             }
             slots.insert(id.0, slot);
             tables.push(Bound {
@@ -357,9 +359,11 @@ impl Module for World {
     fn prepare(&mut self, changes: &Changes) -> Result<(), abi::Status> {
         for &slot in self.store.touched() {
             let id = self.tables[slot].id;
-            let (rows, added, removed) = self.store.table(slot).changed();
+            let numbers = self.store.rows(slot).map(|rows| rows.changed());
+            // A home gives no numbers, because it would have to count its rows.
+            let (rows, added, removed) = numbers.unwrap_or_default();
             let changed = abi::Changed { table: id.0, rows, added, removed };
-            if added + removed == 0 || !changes.table(changed)? {
+            if numbers.is_some_and(|(_, added, removed)| added + removed == 0) || !changes.table(changed)? {
                 continue;
             }
             let mut failure = abi::FAILURE;

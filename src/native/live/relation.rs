@@ -338,6 +338,19 @@ impl Relation {
         } else {
             Change::Added
         };
+        let each = self.edited(&mut |before, after| {
+            before.into_iter().for_each(|row| send(Change::Removed, row));
+            after.into_iter().for_each(|row| send(added, row));
+            Ok::<_, std::convert::Infallible>(())
+        });
+        let Ok(()) = each;
+    }
+
+    /// [`Self::changes`] with the row before and after.
+    pub(super) fn edited<E>(
+        &self,
+        each: &mut dyn FnMut(Option<&AnyRow>, Option<&AnyRow>) -> Result<(), E>,
+    ) -> Result<(), E> {
         for (i, Edit { slot, before }) in self.edits.iter().enumerate() {
             let row = &self.rows[*slot as usize];
             if row.edit != i as u32 {
@@ -349,11 +362,9 @@ impl Relation {
             {
                 continue;
             }
-            before
-                .into_iter()
-                .for_each(|row| send(Change::Removed, row));
-            after.into_iter().for_each(|row| send(added, row));
+            each(before, after)?;
         }
+        Ok(())
     }
 
     /// The rows that stay after this call, and its net changes.

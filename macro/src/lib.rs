@@ -167,6 +167,7 @@ mod sym {
     symbol!(update);
     symbol!(default);
     symbol!(event);
+    symbol!(home);
 
     symbol!(u8);
     symbol!(i8);

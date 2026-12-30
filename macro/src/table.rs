@@ -23,6 +23,8 @@ pub(crate) struct TableArgs {
     accessor: Ident,
     indices: Vec<IndexArg>,
     event: Option<Span>,
+    /// The type that holds the facts of a live table instead of its rows.
+    home: Option<Path>,
 }
 
 enum TableAccess {
@@ -88,6 +90,7 @@ impl TableArgs {
         let mut name: Option<LitStr> = None;
         let mut indices = Vec::new();
         let mut event = None;
+        let mut home = None;
         syn::meta::parser(|meta| {
             match_meta!(match meta {
                 sym::public => {
@@ -159,6 +162,10 @@ If you're migrating from SpacetimeDB 1.*, replace `name = {sym}` with `accessor 
                     check_duplicate(&event, &meta)?;
                     event = Some(meta.path.span());
                 }
+                sym::home => {
+                    check_duplicate(&home, &meta)?;
+                    home = Some(meta.value()?.parse::<Path>()?);
+                }
             });
             Ok(())
         })
@@ -199,6 +206,7 @@ If you're migrating from SpacetimeDB 1.*, replace `name = {name_str_value:?}` wi
             indices,
             name,
             event,
+            home,
         })
     }
 }
@@ -1451,13 +1459,27 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
             }
         }
     });
+    let home = args.home.as_ref().map(|home| {
+        quote!(const HOME: Option<spacetimedb::native::live::NewHome> = Some(spacetimedb::native::live::NewHome::of::<#home>());)
+    });
+    let home_table = args.home.iter().map(|home| {
+        quote! {
+            #[cfg(not(target_arch = "wasm32"))]
+            impl spacetimedb::native::live::HomeTable for #tablehandle_ident {
+                type Home = #home;
+            }
+        }
+    });
     let live_table = quote! {
+        #(#home_table)*
+
         #[cfg(not(target_arch = "wasm32"))]
         impl spacetimedb::native::live::LiveTable for #tablehandle_ident {
             fn slot() -> usize {
                 static SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
                 *SLOT.get_or_init(|| spacetimedb::native::slot(#table_name))
             }
+            #home
             #page
             fn key(row: &#row_type, index: usize) -> spacetimedb::native::live::Key {
                 use spacetimedb::native::live::Key;

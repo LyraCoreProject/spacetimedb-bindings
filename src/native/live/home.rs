@@ -1,0 +1,161 @@
+//! Tables whose facts live in a form of their own.
+use super::relation::Relation;
+use super::row::{Kind, Next, typed_ref};
+use super::{Change, LiveTable, Mutation, Sink, encoded};
+use crate::native::handles;
+use crate::{Errno, Table};
+use std::any::Any;
+
+/// Holds the facts of a live table in a form of its own, and shows them as rows.
+///
+/// `#[table(…, home = T)]` gives the table one `T` for each Shard. Rules reach it through [`HomeTable`]
+/// and never through the rows. SQL, a whole reload and a subscription use the rows. The Host shows no
+/// row count of such a table.
+pub trait Home: Default + 'static {
+    type Row;
+    /// Gives every row. A new home that gets the rows in this order must give them in it as well.
+    fn all(&self, each: &mut dyn FnMut(&Self::Row));
+    /// A write as a row, from SQL or a reload. Fails if another row has the place of `after`.
+    fn write(&mut self, before: Option<&Self::Row>, after: Option<&Self::Row>)
+    -> Result<(), Errno>;
+    /// Each row that this call left as another one, before and after. Asked before [`Self::end`], and only
+    /// while something reads the table.
+    fn changes(&self, each: &mut dyn FnMut(Option<&Self::Row>, Option<&Self::Row>));
+    /// Ends a call that asked for a change, also one that panicked in the middle of it. A commit must not
+    /// allocate, because the engine has committed then.
+    fn end(&mut self, commit: bool);
+}
+
+/// A table with a [`Home`]. The closures must use no table.
+pub trait HomeTable: Table + LiveTable {
+    type Home: Home<Row = Self::Row>;
+
+    fn home<R>(&self, read: impl FnOnce(&Self::Home) -> R) -> R {
+        handles::home(Self::slot(), |home| read(typed_ref(home)))
+    }
+
+    fn home_mut<R>(&self, change: impl FnOnce(&mut Self::Home) -> R) -> R {
+        handles::home_mut(Self::slot(), |home| {
+            change(home.downcast_mut().expect("one home for each table"))
+        })
+    }
+}
+
+trait AnyHome {
+    fn all(&self, each: &mut dyn FnMut(&dyn Any));
+    fn write(&mut self, before: Option<&dyn Any>, after: Option<&dyn Any>) -> Result<(), Errno>;
+    fn changes(&self, each: &mut dyn FnMut(Option<&dyn Any>, Option<&dyn Any>));
+    fn end(&mut self, commit: bool);
+    fn value(&self) -> &dyn Any;
+    fn value_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<H: Home<Row: 'static>> AnyHome for H {
+    fn all(&self, each: &mut dyn FnMut(&dyn Any)) {
+        Home::all(self, &mut |row| each(row));
+    }
+    fn write(&mut self, before: Option<&dyn Any>, after: Option<&dyn Any>) -> Result<(), Errno> {
+        Home::write(self, before.map(typed_ref), after.map(typed_ref))
+    }
+    fn changes(&self, each: &mut dyn FnMut(Option<&dyn Any>, Option<&dyn Any>)) {
+        Home::changes(self, &mut |before, after| {
+            each(before.map(|row| row as _), after.map(|row| row as _))
+        });
+    }
+    fn end(&mut self, commit: bool) {
+        Home::end(self, commit);
+    }
+    fn value(&self) -> &dyn Any {
+        self
+    }
+    fn value_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Makes the home of one table.
+pub struct NewHome(fn() -> Box<dyn AnyHome>);
+
+impl NewHome {
+    pub const fn of<H: Home<Row: 'static>>() -> Self {
+        Self(|| Box::<H>::default())
+    }
+}
+
+/// The home of one table, with the work that needs rows.
+pub(super) struct Homed {
+    kind: &'static Kind,
+    home: Box<dyn AnyHome>,
+    pub(super) revision: u64,
+}
+
+impl Homed {
+    pub fn new(kind: &'static Kind, home: &NewHome) -> Self {
+        assert!(
+            !kind.event && !kind.scheduled,
+            "the Host needs the changes of {}",
+            kind.name
+        );
+        Self {
+            kind,
+            home: (home.0)(),
+            revision: 0,
+        }
+    }
+
+    pub fn value(&self) -> &dyn Any {
+        self.home.value()
+    }
+
+    pub fn value_mut(&mut self) -> &mut dyn Any {
+        self.revision = self.revision.wrapping_add(1);
+        self.home.value_mut()
+    }
+
+    /// A table with the rows as they are now, for work that is rare.
+    pub fn rows(&self) -> Relation {
+        let mut rows = Relation::new(self.kind);
+        self.home.all(&mut |row| {
+            let copy = (self.kind.read)(&self.kind.bytes(row)).expect("a row of this table");
+            rows.insert(copy).expect("no two rows with one key");
+        });
+        rows.finish(true);
+        rows
+    }
+
+    pub fn edit(&mut self, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
+        let mut rows = self.rows();
+        let count = rows.edit(op, next)?;
+        self.revision = self.revision.wrapping_add(1);
+        rows.edited(&mut |before, after| {
+            self.home
+                .write(before.map(|row| &**row), after.map(|row| &**row))
+        })?;
+        Ok(count)
+    }
+
+    pub fn emit(&self, sink: &mut Sink<'_>) -> Result<(), Errno> {
+        encoded(self.kind, sink, |send| {
+            self.home.changes(&mut |before, after| {
+                before
+                    .into_iter()
+                    .for_each(|row| send(Change::Removed, row));
+                after.into_iter().for_each(|row| send(Change::Added, row));
+            });
+        })
+    }
+
+    pub fn import(&mut self, bytes: &[u8]) -> Result<(), Errno> {
+        let row = (self.kind.read)(bytes)?;
+        self.home.write(None, Some(&*row))?;
+        self.finish(true);
+        Ok(())
+    }
+
+    pub fn finish(&mut self, commit: bool) {
+        if !commit {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.home.end(commit);
+    }
+}

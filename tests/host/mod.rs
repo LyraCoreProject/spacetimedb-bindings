@@ -62,6 +62,20 @@ const NO_RESULT: abi::Sink = abi::Sink {
     write: result,
 };
 
+fn all(table: &str) -> abi::Scan {
+    let nothing = || [].as_slice().into();
+    abi::Scan {
+        table: native::slot(table) as u32,
+        index: 0,
+        kind: abi::ALL,
+        page: 0,
+        prefix_len: 0,
+        key: nothing(),
+        lower: nothing(),
+        upper: nothing(),
+    }
+}
+
 /// What the Host gets at the end of a call.
 #[allow(dead_code)]
 pub struct Changes {
@@ -145,6 +159,60 @@ impl World {
     pub fn call_that_traps(&self, reducer: &str, id: u32) {
         assert_eq!(self.run(reducer, id), abi::FAILURE);
         assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
+    }
+
+    /// The rows of a live table, as SQL reads them.
+    #[allow(dead_code)]
+    pub fn rows(&self, table: &str) -> Vec<Vec<u8>> {
+        unsafe extern "C" fn row(ctx: abi::Handle, row: abi::Bytes, _: abi::Slice<u16>) -> abi::Status {
+            unsafe { (*ctx.cast::<Vec<Vec<u8>>>()).push(row.get().to_vec()) };
+            abi::OK
+        }
+        let mut found = Vec::new();
+        let rows = abi::Rows {
+            ctx: ptr::from_mut(&mut found).cast(),
+            row,
+        };
+        assert_eq!(unsafe { (RULES.scan)(self.0, all(table), rows) }, abi::OK);
+        found
+    }
+
+    /// A write to a live table from SQL. It is undone when it fails.
+    #[allow(dead_code)]
+    pub fn sql(&self, table: &str, kind: u32, row: &[u8]) -> Result<u64, abi::Status> {
+        let edit = abi::Edit {
+            kind,
+            scan: all(table),
+            row: row.into(),
+        };
+        let mut count = 0;
+        match unsafe { (RULES.edit)(self.0, edit, NO_RESULT, &mut count) } {
+            abi::OK => {
+                assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
+                Ok(count)
+            }
+            status => {
+                assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
+                Err(status)
+            }
+        }
+    }
+
+    /// Gives a new world the rows of a live table, as a whole reload does.
+    #[allow(dead_code)]
+    pub fn import(&self, table: &str, rows: &[Vec<u8>]) {
+        unsafe extern "C" {
+            fn lyracore_import_v1(world: abi::Handle, table: u32, rows: abi::Bytes, ends: abi::Slice<usize>)
+            -> abi::Status;
+        }
+        let ends = rows.iter().scan(0, |end, row| {
+            *end += row.len();
+            Some(*end)
+        });
+        let (ends, rows) = (Vec::from_iter(ends), rows.concat());
+        let table = native::slot(table) as u32;
+        let status = unsafe { lyracore_import_v1(self.0, table, rows.as_slice().into(), ends.as_slice().into()) };
+        assert_eq!(status, abi::OK);
     }
 
     /// The Host names a write to this table that no reducer made.

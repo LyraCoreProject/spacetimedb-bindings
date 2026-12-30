@@ -145,7 +145,8 @@ pub const ADDED: u32 = 1;
 pub const REMOVED: u32 = 2;
 pub const EVENT: u32 = 3;
 
-/// What one call did to a live table. The added and removed rows are net.
+/// What one call did to a live table. The added and removed rows are net. Only zeros say that the rules
+/// do not know the numbers.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Changed {

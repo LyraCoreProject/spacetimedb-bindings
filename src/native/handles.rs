@@ -134,16 +134,27 @@ pub fn writes() -> u64 {
     with(|a| a.world.store.revision() + a.world.tables.iter().map(|bound| bound.edits).sum::<u64>())
 }
 
-pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) {
+/// [`live::HomeTable::home`] without the type of the home.
+pub fn home<R>(slot: usize, read: impl FnOnce(&dyn Any) -> R) -> R {
+    with(|a| read(a.world.store.home(slot)))
+}
+
+pub fn home_mut<R>(slot: usize, change: impl FnOnce(&mut dyn Any) -> R) -> R {
+    with(|a| change(a.world.store.home_mut(slot)))
+}
+
+/// `false` for a table with a home.
+pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) -> bool {
     with(|a| {
         let bound = &mut a.world.tables[T::slot()];
         let typed = move |before: Option<&dyn Any>, after: Option<&dyn Any>| {
             changed(before.map(typed_ref), after.map(typed_ref));
         };
         if bound.live {
-            a.world.store.watch(T::slot(), Box::new(typed));
+            a.world.store.watch(T::slot(), Box::new(typed))
         } else {
             bound.watch.push(Box::new(typed));
+            true
         }
     })
 }
