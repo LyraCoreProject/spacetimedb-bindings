@@ -255,6 +255,7 @@ impl Module for Sample {
             for row in &events {
                 changes.emit(self.event, abi::EVENT, row)?;
             }
+            assert!(!self.bad_delta, "the Host took wrong bytes");
         }
         Ok(())
     }
