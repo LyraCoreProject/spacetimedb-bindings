@@ -1,5 +1,5 @@
 use spacetimedb::native::live::{
-    self, AnyRow, Entries, Key, LiveTable, Next, Query, Relation, generate,
+    self, AnyRow, Key, LiveTable, Next, Query, Relation, generate,
 };
 use spacetimedb::table::{ColumnDefault, IndexAlgo, IndexDesc, TableHandleBackend, TableInternal};
 use spacetimedb::{
@@ -105,7 +105,7 @@ pub fn explicit(_: u16) -> Result<i128, Errno> {
 /// A table of the store with the type of its rows.
 pub struct Typed<S>(pub S);
 
-type TypedRows = std::iter::Map<Entries, fn(AnyRow) -> Rc<Row>>;
+type TypedRows = std::iter::Map<live::Rows, fn(AnyRow) -> Rc<Row>>;
 
 impl<S: Deref<Target = Relation>> Typed<S> {
     pub fn find(&self, index: usize, key: &Key) -> Result<Option<Rc<Row>>, Errno> {
