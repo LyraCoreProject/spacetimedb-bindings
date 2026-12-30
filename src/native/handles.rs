@@ -77,7 +77,9 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
             a.world.store.clear(slot)
         } else {
             let count = a.edit(slot, abi::CLEAR, Scan::All, &[]).map(|r| r.0).map_err(errno);
-            if let Some(held) = &mut a.world.tables[slot].held {
+            let bound = &mut a.world.tables[slot];
+            bound.tell(None, None);
+            if let Some(held) = &mut bound.held {
                 held.clear(true);
             }
             count
@@ -132,13 +134,13 @@ pub fn writes() -> u64 {
 pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) {
     with(|a| {
         let bound = &mut a.world.tables[T::slot()];
+        let typed = move |before: Option<&dyn Any>, after: Option<&dyn Any>| {
+            changed(before.map(typed_ref), after.map(typed_ref));
+        };
         if bound.live {
-            let typed = move |before: Option<&dyn Any>, after: Option<&dyn Any>| {
-                changed(before.map(typed_ref), after.map(typed_ref));
-            };
             a.world.store.watch(T::slot(), Box::new(typed));
         } else {
-            bound.watch.push(Box::new(move || changed(None, None)));
+            bound.watch.push(Box::new(typed));
         }
     })
 }
@@ -163,6 +165,11 @@ fn saved(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<AnyRow> {
     a.ctx
         .scan(bound.id, scan, bound.kind.page, bound.kind.saved)
         .expect("saved table scan failed")
+}
+
+/// Whether someone needs each row that a write to this saved table removes.
+fn names_rows(a: &Active<'_>, slot: usize) -> bool {
+    held::any(a, slot) || !a.world.tables[slot].watch.is_empty()
 }
 
 /// Rows of a saved table with this key in full.
@@ -298,12 +305,19 @@ fn remove_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
             }
             a.world.store.table_mut(slot).delete_found(&rows)
         } else {
-            if held::any(a, slot) {
-                for row in saved(a, bound, scan) {
-                    held::changed(a, slot, &*row);
-                }
+            let named = if names_rows(a, slot) {
+                saved(a, bound, scan)
+            } else {
+                Vec::new()
+            };
+            for row in &named {
+                held::changed(a, slot, &**row);
             }
-            a.edit(slot, abi::DELETE_SCAN, scan, &[]).unwrap().0
+            let count = a.edit(slot, abi::DELETE_SCAN, scan, &[]).unwrap().0;
+            for row in &named {
+                a.world.tables[slot].tell(Some(&**row), None);
+            }
+            count
         }
     })
 }
@@ -321,7 +335,11 @@ fn delete_row(slot: usize, row: &dyn Any) -> bool {
             let mut bytes = IterBuf::take();
             (bound.kind.write)(row, &mut bytes);
             held::changed(a, slot, row);
-            a.edit(slot, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0
+            let deleted = a.edit(slot, abi::DELETE, Scan::All, &bytes).unwrap().0 != 0;
+            if deleted {
+                a.world.tables[slot].tell(Some(row), None);
+            }
+            deleted
         }
     })
 }
@@ -350,15 +368,17 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
         }
         let mut bytes = IterBuf::take();
         (kind.write)(own, &mut bytes);
+        let mut before = None;
         let (edit, scan) = match index {
             Some(n) => {
                 let index = bound.indexes[n].id;
-                if held::any(a, slot) {
+                if names_rows(a, slot) {
                     let key = (kind.key)(own, n);
                     let key_bytes = IterBuf::serialize(&key.scalar()).unwrap();
-                    for old in &*point(a, slot, n, key, &key_bytes) {
-                        held::changed(a, slot, &**old);
-                    }
+                    before = point(a, slot, n, key, &key_bytes).first().cloned();
+                }
+                if let Some(old) = &before {
+                    held::changed(a, slot, &**old);
                 }
                 (abi::UPDATE, Scan::Point { index, key: &[] })
             }
@@ -367,6 +387,7 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
         let (_, generated) = a.edit(slot, edit, scan, &bytes).map_err(errno)?;
         (kind.integrate)(own, &generated);
         held::changed(a, slot, own);
+        a.world.tables[slot].tell(before.as_deref(), Some(own));
         Ok(row)
     })
 }
