@@ -24,6 +24,9 @@ struct Note {
 
 thread_local! {
     static WATCHES: Cell<u64> = const { Cell::new(0) };
+    /// From this watched write on, each one ends its call or the undo. 0 is none.
+    static TRAP: Cell<u32> = const { Cell::new(0) };
+    static FOUND: Cell<bool> = const { Cell::new(true) };
     static MARKS: RefCell<Vec<(Option<u32>, Option<u32>)>> = RefCell::default();
     static NOTES: RefCell<Vec<(Option<String>, Option<String>)>> = RefCell::default();
 }
@@ -39,7 +42,17 @@ fn watch(ctx: &ReducerContext) {
             let end = |note: &Note| note.text.trim_start_matches('x').to_string();
             NOTES.with_borrow_mut(|notes| notes.push((before.map(end), after.map(end))));
         });
+        ctx.db.volatile_mark().on_write(|_, _| trap_if_asked());
+        ctx.db.note().on_write(|_, _| trap_if_asked());
     }
+}
+
+fn trap_if_asked() {
+    let left = TRAP.get();
+    if left == 1 {
+        spacetimedb::trap("a watcher ends the call");
+    }
+    TRAP.set(left.saturating_sub(1));
 }
 
 fn write(ctx: &ReducerContext, id: u32) {
@@ -89,6 +102,33 @@ fn replace_note(ctx: &ReducerContext, id: u32) {
 #[reducer]
 fn clear_notes(ctx: &ReducerContext, _id: u32) {
     watch(ctx);
+    ctx.db.note().clear();
+}
+
+#[reducer]
+fn write_and_trap_in_clear_marks(ctx: &ReducerContext, id: u32) {
+    watch(ctx);
+    write(ctx, id);
+    write(ctx, id + 1);
+    TRAP.set(2);
+    ctx.db.volatile_mark().clear();
+}
+
+struct ReadAtEnd<'a>(&'a ReducerContext, u32);
+
+impl Drop for ReadAtEnd<'_> {
+    fn drop(&mut self) {
+        FOUND.set(self.0.db.note().id().find(self.1).is_some());
+    }
+}
+
+#[reducer]
+fn write_and_trap_in_clear_notes(ctx: &ReducerContext, id: u32) {
+    watch(ctx);
+    write(ctx, id);
+    let _read = ReadAtEnd(ctx, id);
+    assert!(ctx.db.note().id().find(id).is_some());
+    TRAP.set(1);
     ctx.db.note().clear();
 }
 
@@ -155,6 +195,36 @@ fn a_patch_drops_the_old_watchers_and_the_rules_register_again() {
     native::drop_watchers();
     assert_eq!(heard(&world, "only_write"), (vec![], 0));
     assert_eq!(heard(&world, "watch_and_write"), (vec![(Some(1), Some(2))], 1));
+}
+
+/// The watchers before it heard of a write that the undo may not name.
+#[test]
+fn a_call_that_ends_inside_a_watcher_drops_them_all() {
+    let world = World::open();
+    heard(&world, "watch_and_write");
+    for (reducer, id, count) in [("only_write", 2, 0), ("update_note", 1, 2)] {
+        TRAP.set(1);
+        world.call_that_traps(reducer, id);
+        TRAP.set(0);
+        assert_eq!(heard(&world, "only_write"), (vec![], 0), "after {reducer}");
+        let write = (Some(count + 1), Some(count + 2));
+        assert_eq!(heard(&world, "watch_and_write"), (vec![write], 1));
+    }
+}
+
+#[test]
+fn a_clear_that_ends_inside_a_watcher_brings_the_rows_back() {
+    let world = World::open();
+    heard(&world, "watch_and_write");
+    let clears = ["write_and_trap_in_clear_marks", "write_and_trap_in_clear_notes"];
+    for (count, reducer) in (0..).zip(clears) {
+        world.call_that_traps(reducer, 1);
+        TRAP.set(0);
+        let notes = notes(|| world.call("watch_and_write", 1));
+        assert_eq!(notes, [(Some(""), Some("+"))], "after {reducer}");
+        assert_eq!(MARKS.take().last(), Some(&(Some(count), Some(count + 1))), "after {reducer}");
+    }
+    assert!(!FOUND.get(), "a destructor sees the cleared table");
 }
 
 #[test]

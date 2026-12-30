@@ -1,18 +1,31 @@
-//! Opens the rules of a test on a Host that has a row of the same text for every id.
+//! Opens the rules of a test on a Host that has a row of the same text for every id, until a call clears a
+//! table.
 
 use spacetimedb::native::{self, RULES, abi};
 use spacetimedb::rt::registry::Registry;
+use std::cell::Cell;
 use std::ptr;
+
+thread_local! {
+    /// This call cleared the saved tables.
+    static CLEARED: Cell<bool> = const { Cell::new(false) };
+}
 
 unsafe extern "C" fn scan(_: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> abi::Status {
     const TEXT: [u8; 1_900] = [b'x'; 1_900];
+    if CLEARED.get() {
+        return abi::OK;
+    }
     let mut row = unsafe { scan.key.get() }.to_vec();
     row.extend((TEXT.len() as u32).to_le_bytes());
     row.extend(TEXT);
     unsafe { (rows.row)(rows.ctx, row.as_slice().into(), [].as_slice().into()) }
 }
 
-unsafe extern "C" fn edit(_: abi::Handle, _: abi::Edit, generated: abi::Sink, count: *mut u64) -> abi::Status {
+unsafe extern "C" fn edit(_: abi::Handle, edit: abi::Edit, generated: abi::Sink, count: *mut u64) -> abi::Status {
+    if edit.kind == abi::CLEAR {
+        CLEARED.set(true);
+    }
     unsafe {
         count.write(1);
         (generated.write)(generated.ctx, [].as_slice().into())
@@ -89,14 +102,20 @@ impl World {
     }
 
     pub fn call(&self, reducer: &str, id: u32) {
-        self.run(reducer, id);
+        assert_eq!(self.run(reducer, id), abi::OK);
         assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
     }
 
     /// The Host undoes the call, as when it cannot commit.
     #[allow(dead_code)]
     pub fn call_and_undo(&self, reducer: &str, id: u32) {
-        self.run(reducer, id);
+        assert_eq!(self.run(reducer, id), abi::OK);
+        assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
+    }
+
+    #[allow(dead_code)]
+    pub fn call_that_traps(&self, reducer: &str, id: u32) {
+        assert_eq!(self.run(reducer, id), abi::FAILURE);
         assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
     }
 
@@ -110,7 +129,7 @@ impl World {
         assert_eq!(unsafe { lyracore_outside_write_v1(self.0, table) }, abi::OK);
     }
 
-    fn run(&self, reducer: &str, id: u32) {
+    fn run(&self, reducer: &str, id: u32) -> abi::Status {
         let mut reducers = Registry::load().unwrap().schema().reducers().unwrap().iter();
         let reducer = reducers.position(|known| known.source_name.as_ref() == reducer);
         let call = abi::Call {
@@ -120,7 +139,8 @@ impl World {
             claims: [].as_slice().into(),
             host: &HOST,
         };
-        assert_eq!(unsafe { (RULES.call)(self.0, &call, NO_RESULT) }, abi::OK);
+        CLEARED.set(false);
+        unsafe { (RULES.call)(self.0, &call, NO_RESULT) }
     }
 }
 

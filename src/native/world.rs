@@ -1,5 +1,5 @@
 use super::held::Answers;
-use super::live::{Change, Kind, Mutation, Query, Store, Watcher};
+use super::live::{self, Change, Kind, Mutation, Query, Store, Watcher};
 use super::{Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
@@ -59,12 +59,15 @@ thread_local! {
 
 /// The tables keep a watcher of [`crate::Table::on_write`] while this number stays the same. Keep the
 /// number next to what the watchers follow, and register again when it is another one. It is never 0.
-/// A patch changes it, and another Shard on this thread. A whole reload starts with new statics.
+/// A patch changes it, another Shard on this thread, and a call that ended inside a watcher. A whole
+/// reload starts with new statics.
 pub fn watchers() -> u64 {
     WATCHERS.get()
 }
 
 /// The next call finds no watchers. For a patch, which must not leave closures of the old code.
+/// The number changes at once. The watchers go when a call ends or starts, so a destructor that writes
+/// while a call unwinds can still reach them.
 pub fn drop_watchers() {
     WATCHERS.set(WATCHERS.get() + 1);
 }
@@ -82,7 +85,7 @@ pub fn ended_calls() -> u64 {
 impl Bound {
     /// Names the row of a write that happened, or no row where only the table is known.
     pub fn tell(&self, before: Option<&dyn Any>, after: Option<&dyn Any>) {
-        self.watch.iter().for_each(|changed| changed(before, after));
+        live::tell(&self.watch, before, after);
     }
 }
 
@@ -199,11 +202,11 @@ impl World {
             self.store.empty[slot] = false;
             let bound = &mut self.tables[slot];
             bound.edits += 1;
-            if undone {
-                bound.tell(None, None);
-            }
             if let Some(held) = &mut bound.held {
                 held.end_call();
+            }
+            if undone {
+                bound.tell(None, None);
             }
         }
     }
@@ -382,6 +385,8 @@ impl Module for World {
         self.end_edits(false);
     }
     fn undo(&mut self) {
+        // The watcher that ended this call would end the undo as well.
+        self.check_watchers();
         self.store.undo();
         self.end_edits(true);
     }
@@ -393,10 +398,10 @@ impl Module for World {
         self.store.empty[slot] = false;
         let bound = &mut self.tables[slot];
         bound.edits += 1;
-        bound.tell(None, None);
         if let Some(held) = &mut bound.held {
             held.clear(false);
         }
+        bound.tell(None, None);
     }
 
     fn import<'a>(&mut self, id: Table, mut rows: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {

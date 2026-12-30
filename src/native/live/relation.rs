@@ -43,6 +43,27 @@ pub struct Relation {
     watch: Vec<Watcher>,
 }
 
+/// A call that ends inside a watcher drops them all, because those after it missed the write.
+#[inline]
+pub(in crate::native) fn tell(
+    watch: &[Watcher],
+    before: Option<&dyn Any>,
+    after: Option<&dyn Any>,
+) {
+    struct Ended;
+    impl Drop for Ended {
+        #[cold]
+        fn drop(&mut self) {
+            crate::native::drop_watchers();
+        }
+    }
+    let ended = Ended;
+    for changed in watch {
+        changed(before, after);
+    }
+    std::mem::forget(ended);
+}
+
 impl Relation {
     pub(super) fn new(kind: &'static Kind) -> Self {
         let indexes: Vec<_> = kind
@@ -100,8 +121,8 @@ impl Relation {
     /// Names a write to the slot, after [`Self::record`] and before the row changes.
     #[inline]
     fn tell(&self, slot: Slot, after: Option<&dyn Any>) {
-        for changed in &self.watch {
-            changed(self.rows[slot].value.as_deref(), after);
+        if !self.watch.is_empty() {
+            tell(&self.watch, self.rows[slot].value.as_deref(), after);
         }
     }
 
