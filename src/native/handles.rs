@@ -71,7 +71,7 @@ pub fn index_id<T: Table>(index: usize) -> IndexId {
 }
 
 pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
-    with(|a| {
+    let done = with(|a| {
         let slot = *a.world.slots.get(&id.0).ok_or(Errno::NO_SUCH_TABLE)?;
         let bound = &a.world.tables[slot];
         if bound.live {
@@ -85,7 +85,9 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
             bound.tell(None, None);
             count
         }
-    })
+    });
+    step();
+    done
 }
 
 pub fn count_table<T: Table>() -> Result<u64, Errno> {
@@ -334,7 +336,7 @@ pub fn remove<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
 }
 
 fn remove_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
-    with(|a| {
+    let done = with(|a| {
         let bound = &a.world.tables[slot];
         let index = &bound.indexes[n];
         let scan = request(index.id, key, range);
@@ -363,7 +365,9 @@ fn remove_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
             }
             count
         }
-    })
+    });
+    step();
+    done
 }
 
 pub fn delete<T: Table>(row: &T::Row) -> bool {
@@ -371,7 +375,7 @@ pub fn delete<T: Table>(row: &T::Row) -> bool {
 }
 
 fn delete_row(slot: usize, row: &dyn Any) -> bool {
-    with(|a| {
+    let done = with(|a| {
         let bound = &a.world.tables[slot];
         if bound.live {
             a.world.store.table_mut(slot).delete(row)
@@ -385,7 +389,9 @@ fn delete_row(slot: usize, row: &dyn Any) -> bool {
             }
             deleted
         }
-    })
+    });
+    step();
+    done
 }
 
 pub fn write<T: Table>(row: T::Row, index: Option<usize>) -> Result<T::Row, Errno> {
@@ -398,7 +404,7 @@ pub fn write_shared<T: Table>(row: T::Row, index: Option<usize>) -> Result<Rc<T:
 
 /// Inserts the row, or updates the one with the same key in the unique index.
 fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRow, Errno> {
-    with(|a| {
+    let done = with(|a| {
         let bound = &a.world.tables[slot];
         let kind = bound.kind;
         let own = Rc::get_mut(&mut row).expect("a new row");
@@ -434,5 +440,24 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
         held::changed(a, slot, own);
         a.world.tables[slot].tell(before.as_deref(), Some(own));
         Ok(row)
-    })
+    });
+    step();
+    done
+}
+
+thread_local! {
+    /// The writes since the last question, and the one after which the call ends. 0 for none.
+    static STEPS: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+fn step() {
+    let [done, end] = STEPS.get();
+    STEPS.set([done + 1, end]);
+    if done + 1 == end {
+        crate::trap("ended at a write, on purpose");
+    }
+}
+/// Ends the next call after this many writes, and returns how many there were since the last question.
+#[unsafe(no_mangle)]
+pub extern "C" fn bench_end_at(end: u64) -> u64 {
+    STEPS.replace([0, end])[0]
 }
