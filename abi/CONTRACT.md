@@ -1,4 +1,4 @@
-# Native rules ABI 1
+# Native rules ABI 2
 
 The trusted local cdylib exports `lyracore_rules` as `Entry`. It returns the address
 of the header of one immutable static `Rules`. Check all three fields against
@@ -51,9 +51,11 @@ the next engine i128 little-endian for a live column. Gaps survive rollback.
 
 1. Start or adopt a serializable MutTx. The first call or live edit starts undo
    before mutation. Read through that MutTx and the same live world. Run disconnect
-   bookkeeping and success hooks. Prepare once. The live store emits (table, kind,
-   BSATN row) net REMOVED and ADDED rows plus each EVENT in insertion order.
-   The Host copies, validates and stages subscriptions and timers before commit.
+   bookkeeping and success hooks. Prepare once. The live store names each table
+   with net changes and their number. If the Host answers that something reads this
+   table, the store then emits its (table, kind, BSATN row): net REMOVED and ADDED
+   rows, or each EVENT in insertion order. The Host copies, validates and stages
+   them for subscriptions and timers before commit.
 2. Hold the subscription lock across commit_tx_downgrade. This is the only commit.
    Immediately finish under the downgraded lock, dropping undo without allocation
    or fallible work. Deliver combined deltas and arm timers only after success.

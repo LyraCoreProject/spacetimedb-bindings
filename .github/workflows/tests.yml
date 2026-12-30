@@ -31,7 +31,7 @@ jobs:
         run: cargo test --no-run
       # deps and ui compare with the workspace and the compiler of SpacetimeDB.
       - name: Run the tests
-        run: cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test fields --test 'registry*'
+        run: cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test changes --test fields --test 'registry*'
       - name: Build the sample rules
         if: ${{ !cancelled() }}
         working-directory: tests/native-module

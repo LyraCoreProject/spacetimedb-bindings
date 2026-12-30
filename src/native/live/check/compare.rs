@@ -436,6 +436,9 @@ fn main() {
                         .collect::<Vec<_>>();
                     assert_eq!(expected, adds, "inserts at seed {seed}");
                     assert_eq!(deleted, removes, "deletes at seed {seed}");
+                    let kept = if id == 0 { store.count(0).unwrap() } else { 0 };
+                    let counts = (kept, adds.len() as u64, removes.len() as u64);
+                    assert_eq!(store.table(id).changed(), counts, "counts at seed {seed}");
                 }
                 store.finish();
             }

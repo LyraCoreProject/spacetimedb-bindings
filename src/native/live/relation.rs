@@ -469,6 +469,16 @@ impl Relation {
         }
     }
 
+    /// The rows that stay after this call, and its net changes.
+    pub fn changed(&self) -> (u64, u64, u64) {
+        let (mut added, mut removed) = (0, 0);
+        self.changes(&mut |change, _| match change {
+            Change::Removed => removed += 1,
+            Change::Added | Change::Event => added += 1,
+        });
+        (if self.kind.event { 0 } else { self.count }, added, removed)
+    }
+
     pub(super) fn finish(&mut self, commit: bool) {
         if self.kind.event {
             for index in &mut self.indexes {

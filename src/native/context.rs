@@ -32,14 +32,27 @@ impl Context<'_> {
     }
 }
 
+/// Takes the changes of the live tables at the end of a call.
+pub struct Changes(abi::Changes);
+
+impl Changes {
+    /// Whether the Host reads the rows of this table.
+    pub fn table(&self, changed: abi::Changed) -> Result<bool, abi::Status> {
+        let mut read = false;
+        check(unsafe { (self.0.table)(self.0.ctx, changed, &mut read) })?;
+        Ok(read)
+    }
+
+    pub fn emit(&self, table: Table, kind: u32, row: &[u8]) -> Result<(), abi::Status> {
+        check(unsafe { (self.0.emit)(self.0.ctx, table.0, kind, row.into()) })
+    }
+}
+
 pub trait Module: Sized + 'static {
     fn describe() -> RawModuleDef;
     fn open(identity: [u8; 32], tables: &[abi::Binding], indexes: &[abi::Binding]) -> Result<Self, abi::Status>;
     fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError>;
-    fn prepare(
-        &mut self,
-        emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
-    ) -> Result<(), abi::Status>;
+    fn prepare(&mut self, changes: &Changes) -> Result<(), abi::Status>;
     fn finish(&mut self);
     fn undo(&mut self);
     fn scan(
@@ -196,10 +209,7 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
 unsafe extern "C" fn prepare<M: Module>(world: abi::Handle, sink: abi::Changes) -> abi::Status {
     catch(|| {
         let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
-        world
-            .prepare(&mut |table, kind, row| check(unsafe { (sink.emit)(sink.ctx, table.0, kind, row.into()) }))
-            .err()
-            .unwrap_or(abi::OK)
+        world.prepare(&Changes(sink)).err().unwrap_or(abi::OK)
     })
 }
 
