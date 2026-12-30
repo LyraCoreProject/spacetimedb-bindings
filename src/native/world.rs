@@ -26,8 +26,8 @@ pub(super) struct Bound {
     /// writes that the Host names.
     pub edits: u64,
     pub held: Option<Answers>,
-    /// What [`crate::Table::on_change`] asked for on a saved table.
-    pub watch: Option<Box<dyn Fn()>>,
+    /// What [`crate::Table::on_write`] asked for on a saved table.
+    pub watch: Vec<Box<dyn Fn()>>,
 }
 
 pub(super) struct World {
@@ -50,6 +50,7 @@ pub(super) struct Active<'a> {
 thread_local! {
     static ACTIVE: RefCell<*mut ()> = const { RefCell::new(ptr::null_mut()) };
     static OUTSIDE_WRITES: Cell<u64> = const { Cell::new(0) };
+    static ENDED_CALLS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Moves every table revision. For a write that this Module did not make and that nobody names.
@@ -61,12 +62,15 @@ pub(super) fn outside_writes() -> u64 {
     OUTSIDE_WRITES.get()
 }
 
+/// Grows at the end of each call, when it committed and when it was undone.
+pub fn ended_calls() -> u64 {
+    ENDED_CALLS.get()
+}
+
 impl Bound {
     fn edited(&mut self) {
         self.edits += 1;
-        if let Some(changed) = &self.watch {
-            changed();
-        }
+        self.watch.iter().for_each(|changed| changed());
     }
 }
 
@@ -177,6 +181,7 @@ impl World {
 
     /// The engine can change the order of rows at a commit, and an undo restores them.
     fn end_edits(&mut self) {
+        ENDED_CALLS.set(ENDED_CALLS.get() + 1);
         for slot in self.edited.drain(..) {
             self.store.empty[slot] = false;
             let bound = &mut self.tables[slot];
@@ -289,7 +294,7 @@ impl Module for World {
                 indexes,
                 edits: 0,
                 held: None,
-                watch: None,
+                watch: Vec::new(),
             });
         }
         if !names.is_empty() || !ids.is_empty() {

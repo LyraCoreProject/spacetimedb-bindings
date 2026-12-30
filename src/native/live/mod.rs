@@ -6,7 +6,7 @@ mod row;
 
 pub use index::Entries;
 pub use key::{Key, Query};
-pub use relation::Relation;
+pub use relation::{Relation, Watcher};
 pub use row::{AnyRow, Kind, Next, typed, typed_ref};
 use std::any::{Any, TypeId};
 use std::rc::Rc;
@@ -259,7 +259,7 @@ impl Store {
         self.tables.iter().flatten().map(|table| table.revision()).sum()
     }
 
-    pub fn watch(&mut self, id: usize, changed: Box<dyn Fn(&dyn Any)>) {
+    pub fn watch(&mut self, id: usize, changed: Watcher) {
         self.tables[id].as_mut().expect("unbound table handle").watch(changed);
     }
 
