@@ -6,7 +6,7 @@ mod host;
 
 use host::World;
 use std::cell::Cell;
-use spacetimedb::native::abi::{ADDED, DELETE, INSERT, OVERFLOW, REMOVED, UNIQUE};
+use spacetimedb::native::abi::{ADDED, DELETE, FAILURE, INSERT, OVERFLOW, REMOVED, UNIQUE};
 use spacetimedb::native::live::{Home, HomeTable};
 use spacetimedb::{Errno, ReducerContext, Table, reducer, table};
 
@@ -184,6 +184,7 @@ const FILLED: [(u32, u32); 3] = [(0, 0), (1, 10), (2, 20)];
 fn assert_rows(world: &World, expected: &[(u32, u32)]) {
     let expected = Vec::from_iter(expected.iter().map(|&(id, x)| row(id, x)));
     assert_eq!(world.rows("volatile_dot"), expected);
+    assert_eq!(world.count("volatile_dot"), expected.len() as u64);
 }
 
 #[test]
@@ -200,6 +201,11 @@ fn sql_reads_and_writes_the_facts_as_rows() {
     assert_eq!(world.sql("volatile_dot", INSERT, &row(1_001, 11)), Err(OVERFLOW));
     assert_rows(&world, &[(1, 10), (2, 20), (5, 50)]);
     world.call("expect_x", 5);
+}
+
+#[test]
+fn a_reader_that_fails_gets_no_more_rows() {
+    assert_eq!(filled().rows_for_a_reader_that_fails("volatile_dot"), (FAILURE, 1));
 }
 
 #[test]

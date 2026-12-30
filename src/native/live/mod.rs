@@ -374,7 +374,10 @@ impl Store {
     }
 
     pub fn count(&self, id: usize) -> Result<u64, Errno> {
-        Ok(self.get(id)?.count())
+        match self.tables.get(id) {
+            Some(Some(Stored::Home(home))) => Ok(home.count()),
+            _ => Ok(self.get(id)?.count()),
+        }
     }
 
     pub fn distinct(&self, id: usize, index: usize) -> Result<u64, Errno> {
@@ -413,7 +416,10 @@ impl Store {
         id: usize,
         sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.get(id)?.send(None, sink)
+        match self.tables.get(id) {
+            Some(Some(Stored::Home(home))) => home.export(sink),
+            _ => self.get(id)?.send(None, sink),
+        }
     }
 
     pub fn scan(

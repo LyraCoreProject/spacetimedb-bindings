@@ -204,6 +204,28 @@ impl World {
         found
     }
 
+    #[allow(dead_code)]
+    pub fn count(&self, table: &str) -> u64 {
+        let mut count = 0;
+        assert_eq!(unsafe { (RULES.count)(self.0, all(table).table, &mut count) }, abi::OK);
+        count
+    }
+
+    /// The answer to a reader that fails at its first row, and how many rows it got.
+    #[allow(dead_code)]
+    pub fn rows_for_a_reader_that_fails(&self, table: &str) -> (abi::Status, u32) {
+        unsafe extern "C" fn row(ctx: abi::Handle, _: abi::Bytes, _: abi::Slice<u16>) -> abi::Status {
+            unsafe { *ctx.cast::<u32>() += 1 };
+            abi::FAILURE
+        }
+        let mut found = 0;
+        let rows = abi::Rows {
+            ctx: ptr::from_mut(&mut found).cast(),
+            row,
+        };
+        (unsafe { (RULES.scan)(self.0, all(table), rows) }, found)
+    }
+
     /// A write to a live table from SQL. It is undone when it fails.
     #[allow(dead_code)]
     pub fn sql(&self, table: &str, kind: u32, row: &[u8]) -> Result<u64, abi::Status> {

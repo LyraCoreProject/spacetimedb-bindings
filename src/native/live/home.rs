@@ -133,6 +133,26 @@ impl Homed {
         }
     }
 
+    /// Counts the rows of a home without a copy of them.
+    pub fn count(&self) -> u64 {
+        let mut count = 0;
+        self.home.all(&mut |_| count += 1);
+        count
+    }
+
+    /// Sends every row in the order of the home. This needs no index, so it makes no copy.
+    pub fn export(&self, sink: &mut dyn FnMut(&[u8]) -> Result<(), Errno>) -> Result<(), Errno> {
+        let (mut result, mut bytes) = (Ok(()), Vec::new());
+        self.home.all(&mut |row| {
+            if result.is_ok() {
+                bytes.clear();
+                (self.kind.write)(row, &mut bytes);
+                result = sink(&bytes);
+            }
+        });
+        result
+    }
+
     /// Fails if the home gives two rows with one key.
     fn make(&self) -> Result<Box<Relation>, Errno> {
         let mut rows = Box::new(Relation::new(self.kind));
