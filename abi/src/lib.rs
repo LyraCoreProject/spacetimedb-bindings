@@ -4,7 +4,7 @@
 use core::ffi::c_void;
 use core::mem::size_of;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const SYMBOL: &[u8] = b"lyracore_rules\0";
 pub type Entry = unsafe extern "C" fn() -> *const Header;
 pub type Handle = *mut c_void;

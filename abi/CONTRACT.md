@@ -1,4 +1,4 @@
-# Native rules ABI 2
+# Native rules ABI 3
 
 The trusted local cdylib exports `lyracore_rules` as `Entry`. It returns the address
 of the header of one immutable static `Rules`. Check all three fields against
