@@ -248,7 +248,7 @@ enum Stored {
     Home(Homed),
 }
 
-/// The rows of a table: its own, or those that its home shows now.
+/// The rows of a table: those that the store has, or new ones from its home.
 enum Shown<'a> {
     Own(&'a Relation),
     Made(Box<Relation>),
@@ -290,7 +290,7 @@ impl Store {
     fn get(&self, id: usize) -> Result<Shown<'_>, Errno> {
         match self.tables.get(id).and_then(Option::as_ref) {
             Some(Stored::Rows(rows)) => Ok(Shown::Own(rows)),
-            Some(Stored::Home(home)) => Ok(Shown::Made(Box::new(home.rows()))),
+            Some(Stored::Home(home)) => home.rows(),
             None => Err(Errno::NO_SUCH_TABLE),
         }
     }
@@ -358,13 +358,11 @@ impl Store {
         }
     }
 
-    /// `false` for a table with a home, whose writes have no rows.
-    pub fn watch(&mut self, id: usize, changed: Watcher) -> bool {
+    pub fn watch(&mut self, id: usize, changed: Watcher) {
         let Some(Stored::Rows(rows)) = &mut self.tables[id] else {
-            return false;
+            panic!("a table with a home cannot tell a watcher which rows change");
         };
         rows.watch(changed);
-        true
     }
 
     pub(crate) fn unwatch(&mut self) {

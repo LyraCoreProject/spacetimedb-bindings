@@ -183,6 +183,11 @@ impl World {
         assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
     }
 
+    #[allow(dead_code)]
+    pub fn call_that_panics(&self, reducer: &str, id: u32) {
+        assert_eq!(self.run(reducer, id), abi::PANIC);
+    }
+
     /// The rows of a live table, as SQL reads them.
     #[allow(dead_code)]
     pub fn rows(&self, table: &str) -> Vec<Vec<u8>> {
@@ -202,22 +207,29 @@ impl World {
     /// A write to a live table from SQL. It is undone when it fails.
     #[allow(dead_code)]
     pub fn sql(&self, table: &str, kind: u32, row: &[u8]) -> Result<u64, abi::Status> {
-        let edit = abi::Edit {
-            kind,
-            scan: all(table),
-            row: row.into(),
-        };
-        let mut count = 0;
-        match unsafe { (RULES.edit)(self.0, edit, NO_RESULT, &mut count) } {
-            abi::OK => {
-                assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
-                Ok(count)
-            }
-            status => {
+        self.statement(table, kind, &[row.to_vec()])
+    }
+
+    /// One SQL statement with an edit for each row.
+    #[allow(dead_code)]
+    pub fn statement(&self, table: &str, kind: u32, rows: &[Vec<u8>]) -> Result<u64, abi::Status> {
+        let mut sum = 0;
+        for row in rows {
+            let edit = abi::Edit {
+                kind,
+                scan: all(table),
+                row: row.as_slice().into(),
+            };
+            let mut count = 0;
+            let status = unsafe { (RULES.edit)(self.0, edit, NO_RESULT, &mut count) };
+            if status != abi::OK {
                 assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
-                Err(status)
+                return Err(status);
             }
+            sum += count;
         }
+        assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
+        Ok(sum)
     }
 
     /// Gives a new world the rows of a live table, as a whole reload does.
@@ -250,9 +262,10 @@ impl World {
     fn run(&self, reducer: &str, id: u32) -> abi::Status {
         let mut reducers = Registry::load().unwrap().schema().reducers().unwrap().iter();
         let reducer = reducers.position(|known| known.source_name.as_ref() == reducer);
+        let args = id.to_le_bytes();
         let call = abi::Call {
             reducer: reducer.unwrap() as u32,
-            args: id.to_le_bytes().as_slice().into(),
+            args: args.as_slice().into(),
             connection: [0; 16],
             claims: [].as_slice().into(),
             host: &HOST,

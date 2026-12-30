@@ -5,6 +5,7 @@
 mod host;
 
 use host::World;
+use std::cell::Cell;
 use spacetimedb::native::abi::{ADDED, DELETE, INSERT, OVERFLOW, REMOVED, UNIQUE};
 use spacetimedb::native::live::{Home, HomeTable};
 use spacetimedb::{Errno, ReducerContext, Table, reducer, table};
@@ -21,6 +22,13 @@ struct Dot {
 struct Line {
     #[primary_key]
     id: u32,
+}
+
+thread_local! {
+    /// How often something asked for all rows.
+    static ASKED: Cell<u32> = const { Cell::new(0) };
+    /// The home gives its first row twice, with another x.
+    static TWICE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The x of each id, and what this call changed: the id and its x before.
@@ -45,6 +53,10 @@ impl Home for Dots {
     type Row = Dot;
 
     fn all(&self, each: &mut dyn FnMut(&Dot)) {
+        ASKED.set(ASKED.get() + 1);
+        if TWICE.get() {
+            each(&Dot { id: 0, x: 1 });
+        }
         for (id, x) in self.x.iter().enumerate() {
             if let Some(x) = *x {
                 each(&Dot { id: id as u32, x });
@@ -94,7 +106,20 @@ fn fill(ctx: &ReducerContext, count: u32) {
     dots.home_mut(|dots| (0..count).for_each(|id| dots.set(id, Some(10 * id))));
     assert_ne!(revision, dots.revision());
     assert_eq!(dots.count(), u64::from(count));
-    assert!(!dots.on_write(|_, _| ()));
+}
+
+/// The rows that `clear` made must not outlive the next change.
+#[reducer]
+fn clear_and_set(ctx: &ReducerContext, id: u32) {
+    let dots = ctx.db.volatile_dot();
+    assert_eq!(dots.clear(), 3);
+    dots.home_mut(|dots| dots.set(id, Some(7)));
+    assert_eq!(dots.count(), 1);
+}
+
+#[reducer]
+fn watch(ctx: &ReducerContext, _id: u32) {
+    ctx.db.volatile_dot().on_write(|_, _| ());
 }
 
 #[reducer]
@@ -170,6 +195,43 @@ fn sql_reads_and_writes_the_facts_as_rows() {
     assert_eq!(world.sql("volatile_dot", INSERT, &row(1_001, 11)), Err(OVERFLOW));
     assert_rows(&world, &[(1, 10), (2, 20), (5, 50)]);
     world.call("expect_x", 5);
+}
+
+#[test]
+fn one_statement_makes_the_rows_once() {
+    let world = World::open();
+    world.call("fill", 50);
+    let before = ASKED.get();
+    let rows = Vec::from_iter((0..50).map(|id| row(id, 10 * id)));
+    assert_eq!(world.statement("volatile_dot", DELETE, &rows), Ok(50));
+    assert_eq!(ASKED.get(), before + 1);
+    assert_rows(&world, &[]);
+}
+
+#[test]
+fn rows_for_sql_do_not_outlive_a_change_or_an_undo() {
+    let world = filled();
+    world.call_and_undo("clear_and_set", 1);
+    assert_rows(&world, &FILLED);
+    assert_eq!(world.statement("volatile_dot", INSERT, &[row(5, 50), row(1, 11)]), Err(UNIQUE));
+    assert_rows(&world, &FILLED);
+    world.call("clear_and_set", 1);
+    assert_rows(&world, &[(1, 7)]);
+}
+
+#[test]
+fn two_rows_with_one_key_are_an_error_for_sql() {
+    let world = filled();
+    TWICE.set(true);
+    assert_eq!(world.sql("volatile_dot", INSERT, &row(5, 50)), Err(UNIQUE));
+    TWICE.set(false);
+    assert_eq!(world.sql("volatile_dot", INSERT, &row(5, 50)), Ok(0));
+    assert_rows(&world, &[(0, 0), (1, 10), (2, 20), (5, 50)]);
+}
+
+#[test]
+fn nobody_can_watch_the_rows_of_a_home() {
+    World::open().call_that_panics("watch", 0);
 }
 
 #[test]

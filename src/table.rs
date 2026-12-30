@@ -368,11 +368,13 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     /// the table is cleared and when the Host names a write from outside. `changed` must not use a
     /// table, panic or trap. Each call of `on_write` adds a watcher, so call it once for each number of
     /// [`native::watchers`].
-    /// `false` where the Module cannot know of every write, and for a table with a [`native::live::Home`]. [`native::outside_write`] calls nothing.
+    /// `false` where the Module cannot know of every write. [`native::outside_write`] calls nothing.
+    /// Panics for a table with a [`native::live::Home`], whose writes have no rows.
     fn on_write(&self, changed: fn(Option<&Self::Row>, Option<&Self::Row>)) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            return handles::on_write::<Self>(changed);
+            handles::on_write::<Self>(changed);
+            return true;
         }
         let _ = changed;
         false
@@ -382,7 +384,7 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     fn on_change(&self, changed: fn(Option<&Self::Row>)) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            return handles::on_write::<Self>(move |before: Option<&Self::Row>, after: Option<&Self::Row>| {
+            handles::on_write::<Self>(move |before: Option<&Self::Row>, after: Option<&Self::Row>| {
                 if before.is_none() && after.is_none() {
                     changed(None);
                 }
@@ -390,6 +392,7 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
                     changed(Some(row));
                 }
             });
+            return true;
         }
         let _ = changed;
         false

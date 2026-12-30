@@ -1,7 +1,7 @@
 //! Tables whose facts live in a form of their own.
 use super::relation::Relation;
 use super::row::{Kind, Next, typed_ref};
-use super::{Change, LiveTable, Mutation, Sink, encoded};
+use super::{Change, LiveTable, Mutation, Shown, Sink, encoded};
 use crate::native::handles;
 use crate::{Errno, Table};
 use std::any::Any;
@@ -27,7 +27,8 @@ pub trait Home: Default + 'static {
     fn end(&mut self, commit: bool);
 }
 
-/// A table with a [`Home`]. The closures must use no table.
+/// A table with a [`Home`]. The closures must use no table, and a log line inside them never reaches the
+/// Host. After a whole reload the home has only the facts that its rows show.
 pub trait HomeTable: Table + LiveTable {
     type Home: Home<Row = Self::Row>;
 
@@ -94,6 +95,9 @@ pub(super) struct Homed {
     kind: &'static Kind,
     home: Box<dyn AnyHome>,
     pub(super) revision: u64,
+    /// The rows after an edit of the Host, for the next edit of the same statement. A change by a rule
+    /// and the end of the call drop them.
+    kept: Option<Box<Relation>>,
 }
 
 impl Homed {
@@ -107,6 +111,7 @@ impl Homed {
             kind,
             home: (home.0)(),
             revision: 0,
+            kept: None,
         }
     }
 
@@ -115,29 +120,47 @@ impl Homed {
     }
 
     pub fn value_mut(&mut self) -> &mut dyn Any {
+        self.kept = None;
         self.revision = self.revision.wrapping_add(1);
         self.home.value_mut()
     }
 
-    /// A table with the rows as they are now, for work that is rare.
-    pub fn rows(&self) -> Relation {
-        let mut rows = Relation::new(self.kind);
+    /// The rows as they are now, for work that is rare.
+    pub fn rows(&self) -> Result<Shown<'_>, Errno> {
+        match &self.kept {
+            Some(rows) => Ok(Shown::Own(rows)),
+            None => self.make().map(Shown::Made),
+        }
+    }
+
+    /// Fails if the home gives two rows with one key.
+    fn make(&self) -> Result<Box<Relation>, Errno> {
+        let mut rows = Box::new(Relation::new(self.kind));
+        let mut result = Ok(());
         self.home.all(&mut |row| {
-            let copy = (self.kind.read)(&self.kind.bytes(row)).expect("a row of this table");
-            rows.insert(copy).expect("no two rows with one key");
+            if result.is_ok() {
+                let copy = (self.kind.read)(&self.kind.bytes(row));
+                result = copy.and_then(|copy| rows.insert(copy)).map(drop);
+            }
         });
+        result?;
         rows.finish(true);
-        rows
+        Ok(rows)
     }
 
     pub fn edit(&mut self, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
-        let mut rows = self.rows();
+        let mut rows = match self.kept.take() {
+            Some(rows) => rows,
+            None => self.make()?,
+        };
         let count = rows.edit(op, next)?;
         self.revision = self.revision.wrapping_add(1);
         rows.edited(&mut |before, after| {
             self.home
                 .write(before.map(|row| &**row), after.map(|row| &**row))
         })?;
+        rows.finish(true);
+        self.kept = Some(rows);
         Ok(count)
     }
 
@@ -160,6 +183,7 @@ impl Homed {
     }
 
     pub fn finish(&mut self, commit: bool) {
+        self.kept = None;
         if !commit {
             self.revision = self.revision.wrapping_add(1);
         }

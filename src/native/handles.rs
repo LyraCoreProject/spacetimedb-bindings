@@ -151,18 +151,16 @@ pub fn generate(slot: usize, row: &mut dyn Any) -> Result<(), Errno> {
     })
 }
 
-/// `false` for a table with a home.
-pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) -> bool {
+pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) {
     with(|a| {
         let bound = &mut a.world.tables[T::slot()];
         let typed = move |before: Option<&dyn Any>, after: Option<&dyn Any>| {
             changed(before.map(typed_ref), after.map(typed_ref));
         };
         if bound.live {
-            a.world.store.watch(T::slot(), Box::new(typed))
+            a.world.store.watch(T::slot(), Box::new(typed));
         } else {
             bound.watch.push(Box::new(typed));
-            true
         }
     })
 }
