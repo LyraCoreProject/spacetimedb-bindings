@@ -5,7 +5,9 @@ use spacetimedb::native::live::{Change, Key, Kind, Query, Store, generate, typed
 use spacetimedb_datastore::locking_tx_datastore::datastore::Locking;
 use spacetimedb_datastore::traits::MutTx;
 use spacetimedb_primitives::SequenceId;
+use std::cell::{Cell, RefCell};
 use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::rc::Rc;
 
 fn row(guid: u64) -> Row {
     Row {
@@ -173,6 +175,50 @@ pub fn snapshots() {
     copy.finish();
     assert_eq!(copy.count(0).unwrap(), 19);
     assert_eq!(store.count(0).unwrap(), 20);
+}
+
+/// The undo of a write that ended in its watcher names the old row again.
+pub fn trapping_watcher() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let mut store = world();
+    Typed(store.table_mut(0))
+        .insert(row(1), &mut explicit)
+        .unwrap();
+    store.finish();
+    let after = heard.clone();
+    store.watch(
+        0,
+        Box::new(move |_, row| {
+            after
+                .borrow_mut()
+                .push(row.map(|r| typed_ref::<Row>(r).cell))
+        }),
+    );
+    let trap = Rc::new(Cell::new(false));
+    let on = trap.clone();
+    store.watch(
+        0,
+        Box::new(move |_, _| assert!(!on.get(), "a trapping watcher")),
+    );
+    let before = snapshot(&store);
+    for (delete, told) in [(false, Some(5)), (true, None)] {
+        trap.set(true);
+        let write = std::panic::AssertUnwindSafe(|| {
+            let mut table = Typed(store.table_mut(0));
+            if delete {
+                table.0.delete(&row(1));
+            } else {
+                table
+                    .update(0, Row { cell: 5, ..row(1) }, &mut explicit)
+                    .unwrap();
+            }
+        });
+        assert!(std::panic::catch_unwind(write).is_err());
+        trap.set(false);
+        store.undo();
+        assert_eq!(heard.take(), [told, Some(-1)]);
+        assert_eq!(before, snapshot(&store));
+    }
 }
 
 pub fn bounds() {

@@ -395,7 +395,7 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
             let table = a.world.store.table_mut(slot);
             return match index {
                 Some(n) => table.update(n, row),
-                None => table.write(row, None),
+                None => table.insert(row),
             };
         }
         let mut bytes = IterBuf::take();

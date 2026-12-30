@@ -97,7 +97,7 @@ impl Relation {
         self.watch.clear();
     }
 
-    /// Names a write to the slot, before it happens.
+    /// Names a write to the slot, after [`Self::record`] and before the row changes.
     #[inline]
     fn tell(&self, slot: Slot, after: Option<&dyn Any>) {
         for changed in &self.watch {
@@ -228,8 +228,8 @@ impl Relation {
 
     fn remove(&mut self, slot: Slot) {
         let layer = self.layer(slot);
-        self.tell(slot, None);
         self.record(slot);
+        self.tell(slot, None);
         let edit = &mut self.edits[self.rows[slot].edit];
         edit.keys_unchanged = false;
         if edit.pending != EMPTY {
@@ -265,7 +265,7 @@ impl Relation {
     }
 
     /// Deletes what a scan found, before any other write.
-    pub fn delete_found(&mut self, rows: &Entries) -> u64 {
+    pub(crate) fn delete_found(&mut self, rows: &Entries) -> u64 {
         for &(slot, _) in rows.entries() {
             self.remove(slot);
         }
@@ -304,7 +304,12 @@ impl Relation {
         Err(Errno::NO_SUCH_ROW)
     }
 
-    pub fn write(&mut self, row: AnyRow, previous: Option<(Slot, usize)>) -> Result<AnyRow, Errno> {
+    pub fn insert(&mut self, row: AnyRow) -> Result<AnyRow, Errno> {
+        self.write(row, None)
+    }
+
+    /// `previous` is the row to replace and the index that found it.
+    fn write(&mut self, row: AnyRow, previous: Option<(Slot, usize)>) -> Result<AnyRow, Errno> {
         let kind = self.kind;
         let (mut old, matched) = previous.unzip();
         let mut keys = SmallVec::<[Key; 4]>::new();
@@ -376,8 +381,8 @@ impl Relation {
                 self.rows.len() - 1
             });
         let layer = self.layer(slot);
-        self.tell(slot, Some(&*row));
         self.record(slot);
+        self.tell(slot, Some(&*row));
         let edit = &mut self.edits[self.rows[slot].edit];
         // Locking writes the replacement before freeing the previous insert.
         let pos = self.inserts.insert(slot);

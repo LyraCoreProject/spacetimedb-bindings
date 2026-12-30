@@ -129,7 +129,7 @@ impl<S: DerefMut<Target = Relation>> Typed<S> {
 
     pub fn insert(&mut self, row: Row, next: &mut Next<'_>) -> Result<Rc<Row>, Errno> {
         let row = Self::new_row(row, next)?;
-        self.0.write(row, None).map(live::typed)
+        self.0.insert(row).map(live::typed)
     }
 
     pub fn update(

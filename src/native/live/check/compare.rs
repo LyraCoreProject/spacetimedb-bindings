@@ -360,6 +360,7 @@ fn main() {
     db.commit_mut_tx(tx).unwrap();
     outcomes::sequence(&db, sequence);
     outcomes::snapshots();
+    outcomes::trapping_watcher();
     outcomes::bounds();
     outcomes::bsatn_edits();
     let tx = begin(&db);

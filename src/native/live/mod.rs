@@ -159,7 +159,7 @@ impl Relation {
             (kind.generate)(own, next).map(|()| row)
         };
         match op {
-            Mutation::Insert(bytes) => self.write(read(bytes)?, None).map(|_| 0),
+            Mutation::Insert(bytes) => self.insert(read(bytes)?).map(|_| 0),
             Mutation::Update(index, bytes) => self.update(index, read(bytes)?).map(|_| 0),
             Mutation::Delete(bytes) => Ok(u64::from(self.delete(&*(kind.read)(bytes)?))),
             Mutation::DeleteScan(index, query) => self.delete_scan(index, query),
@@ -204,7 +204,7 @@ impl Relation {
             return Err(Errno::HOST_CALL_FAILURE);
         }
         let count = self.count();
-        self.write((self.kind.read)(bytes)?, None)?;
+        self.insert((self.kind.read)(bytes)?)?;
         if self.count() == count {
             return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
