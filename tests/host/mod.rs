@@ -1,6 +1,6 @@
 //! Opens the rules of a test on a Host that has a row of the same text for every id.
 
-use spacetimedb::native::{RULES, abi};
+use spacetimedb::native::{self, RULES, abi};
 use spacetimedb::rt::registry::Registry;
 use std::ptr;
 
@@ -89,6 +89,28 @@ impl World {
     }
 
     pub fn call(&self, reducer: &str, id: u32) {
+        self.run(reducer, id);
+        assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
+    }
+
+    /// The Host undoes the call, as when it cannot commit.
+    #[allow(dead_code)]
+    pub fn call_and_undo(&self, reducer: &str, id: u32) {
+        self.run(reducer, id);
+        assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
+    }
+
+    /// The Host names a write to this table that no reducer made.
+    #[allow(dead_code)]
+    pub fn outside_write(&self, table: &str) {
+        unsafe extern "C" {
+            fn lyracore_outside_write_v1(world: abi::Handle, table: u32) -> abi::Status;
+        }
+        let table = native::slot(table) as u32;
+        assert_eq!(unsafe { lyracore_outside_write_v1(self.0, table) }, abi::OK);
+    }
+
+    fn run(&self, reducer: &str, id: u32) {
         let mut reducers = Registry::load().unwrap().schema().reducers().unwrap().iter();
         let reducer = reducers.position(|known| known.source_name.as_ref() == reducer);
         let call = abi::Call {
@@ -99,7 +121,6 @@ impl World {
             host: &HOST,
         };
         assert_eq!(unsafe { (RULES.call)(self.0, &call, NO_RESULT) }, abi::OK);
-        assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
     }
 }
 

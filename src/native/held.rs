@@ -225,7 +225,7 @@ pub fn answer(
     rows
 }
 
-/// Whether a write to this table has to name its rows.
+/// Whether the table has answers that a write can end.
 pub fn any(a: &Active<'_>, slot: usize) -> bool {
     a.world.tables[slot].held.is_some()
 }

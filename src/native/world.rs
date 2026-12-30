@@ -1,11 +1,12 @@
 use super::held::Answers;
-use super::live::{Change, Kind, Mutation, Query, Store};
+use super::live::{Change, Kind, Mutation, Query, Store, Watcher};
 use super::{Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
 use smallvec::{SmallVec, smallvec};
 use spacetimedb_lib::db::raw_def::v9::RawIndexAlgorithm;
 use spacetimedb_lib::{AlgebraicType, RawModuleDef};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ptr;
@@ -27,7 +28,7 @@ pub(super) struct Bound {
     pub edits: u64,
     pub held: Option<Answers>,
     /// What [`crate::Table::on_write`] asked for on a saved table.
-    pub watch: Vec<Box<dyn Fn()>>,
+    pub watch: Vec<Watcher>,
 }
 
 pub(super) struct World {
@@ -79,9 +80,9 @@ pub fn ended_calls() -> u64 {
 }
 
 impl Bound {
-    fn edited(&mut self) {
-        self.edits += 1;
-        self.watch.iter().for_each(|changed| changed());
+    /// Names the row of a write that happened, or no row where only the table is known.
+    pub fn tell(&self, before: Option<&dyn Any>, after: Option<&dyn Any>) {
+        self.watch.iter().for_each(|changed| changed(before, after));
     }
 }
 
@@ -98,7 +99,7 @@ impl Active<'_> {
         }
         self.world.store.empty[slot] = false;
         let bound = &mut self.world.tables[slot];
-        bound.edited();
+        bound.edits += 1;
         self.ctx.edit(bound.id, kind, scan, row)
     }
 
@@ -192,12 +193,15 @@ impl World {
     }
 
     /// The engine can change the order of rows at a commit, and an undo restores them.
-    fn end_edits(&mut self) {
+    fn end_edits(&mut self, undone: bool) {
         ENDED_CALLS.set(ENDED_CALLS.get() + 1);
         for slot in self.edited.drain(..) {
             self.store.empty[slot] = false;
             let bound = &mut self.tables[slot];
-            bound.edited();
+            bound.edits += 1;
+            if undone {
+                bound.tell(None, None);
+            }
             if let Some(held) = &mut bound.held {
                 held.end_call();
             }
@@ -375,11 +379,11 @@ impl Module for World {
 
     fn finish(&mut self) {
         self.store.finish();
-        self.end_edits();
+        self.end_edits(false);
     }
     fn undo(&mut self) {
         self.store.undo();
-        self.end_edits();
+        self.end_edits(true);
     }
 
     fn outside_write(&mut self, id: Table) {
@@ -388,7 +392,8 @@ impl Module for World {
         };
         self.store.empty[slot] = false;
         let bound = &mut self.tables[slot];
-        bound.edited();
+        bound.edits += 1;
+        bound.tell(None, None);
         if let Some(held) = &mut bound.held {
             held.clear(false);
         }
