@@ -118,6 +118,11 @@ fn clear_and_set(ctx: &ReducerContext, id: u32) {
 }
 
 #[reducer]
+fn clear(ctx: &ReducerContext, count: u32) {
+    assert_eq!(ctx.db.volatile_dot().clear(), u64::from(count));
+}
+
+#[reducer]
 fn watch(ctx: &ReducerContext, _id: u32) {
     ctx.db.volatile_dot().on_write(|_, _| ());
 }
@@ -206,13 +211,17 @@ fn one_statement_makes_the_rows_once() {
     assert_eq!(world.statement("volatile_dot", DELETE, &rows), Ok(50));
     assert_eq!(ASKED.get(), before + 1);
     assert_rows(&world, &[]);
+    assert_eq!(world.statement("volatile_dot", INSERT, &rows[1..4]), Ok(0));
+    assert_rows(&world, &[(1, 10), (2, 20), (3, 30)]);
 }
 
 #[test]
 fn rows_for_sql_do_not_outlive_a_change_or_an_undo() {
     let world = filled();
-    world.call_and_undo("clear_and_set", 1);
-    assert_rows(&world, &FILLED);
+    for reducer in ["clear", "clear_and_set"] {
+        world.call_and_undo(reducer, 3);
+        assert_rows(&world, &FILLED);
+    }
     assert_eq!(world.statement("volatile_dot", INSERT, &[row(5, 50), row(1, 11)]), Err(UNIQUE));
     assert_rows(&world, &FILLED);
     world.call("clear_and_set", 1);
