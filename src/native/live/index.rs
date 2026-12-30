@@ -309,8 +309,15 @@ impl Index {
 
     pub fn replace(&mut self, key: Key, slot: Slot, row: &AnyRow, old: Layer, new: Layer) {
         if !self.unique {
-            self.remove(&key, slot, old);
-            self.insert(key, slot, row, new);
+            let (Layer::Committed(from), Layer::Inserted(to)) = (old, new) else {
+                self.remove(&key, slot, old);
+                return self.insert(key, slot, row, new);
+            };
+            // The same edits as above, with one search in each map.
+            let changes = self.edits.entry(key.clone()).or_insert_with(Changes::new);
+            changes.deletes.push((from, slot));
+            changes.inserts.push((to, (slot, row.clone())));
+            self.postings.get_mut(&key).unwrap().prepare(changes.inserts.len());
         } else if let Some(id) = key.number() {
             self.numbers.get_mut(&id).unwrap().1 = row.clone();
         } else {
