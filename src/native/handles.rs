@@ -109,8 +109,8 @@ fn slot_is_empty(slot: usize) -> bool {
     with(|a| is_empty(a, slot))
 }
 
-fn is_empty(a: &mut Active<'_>, slot: usize) -> bool {
-    let empty = a.world.known_empty(slot);
+fn is_empty(a: &Active<'_>, slot: usize) -> bool {
+    let empty = a.world.store.empty[slot];
     debug_assert!(!empty || count_slot(a, slot) == Ok(0), "table {slot} has rows");
     empty
 }
