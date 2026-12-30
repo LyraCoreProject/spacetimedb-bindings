@@ -106,11 +106,13 @@ pub fn known_empty<T: Table>() -> bool {
 /// One copy of this code serves every table.
 #[inline(never)]
 fn slot_is_empty(slot: usize) -> bool {
-    with(|a| {
-        let empty = a.world.known_empty(slot);
-        debug_assert!(!empty || count_slot(a, slot) == Ok(0), "table {slot} has rows");
-        empty
-    })
+    with(|a| is_empty(a, slot))
+}
+
+fn is_empty(a: &mut Active<'_>, slot: usize) -> bool {
+    let empty = a.world.known_empty(slot);
+    debug_assert!(!empty || count_slot(a, slot) == Ok(0), "table {slot} has rows");
+    empty
 }
 
 fn note_empty(a: &mut Active<'_>, slot: usize, count: u64) {
@@ -193,18 +195,33 @@ pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
 }
 
 pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T::Row>> {
+    // A larger key is no number, and to build one costs time.
+    let number = (size_of_val(key) <= 8).then(|| Key::from(key).number());
     let bytes = || IterBuf::serialize(key).unwrap();
-    find_row(T::slot(), index, Key::from(key), &bytes).map(typed)
+    find_row(T::slot(), index, number.flatten(), &|| Key::from(key), &bytes).map(typed)
 }
 
-/// Only a saved table needs the bytes of the key.
-fn find_row(slot: usize, index: usize, key: Key, bytes: &dyn Fn() -> IterBuf) -> Option<AnyRow> {
+/// Most keys are a `number`, which goes in registers. Only a saved table needs the bytes.
+fn find_row(
+    slot: usize,
+    index: usize,
+    number: Option<u64>,
+    key: &dyn Fn() -> Key,
+    bytes: &dyn Fn() -> IterBuf,
+) -> Option<AnyRow> {
     with(|a| {
+        if is_empty(a, slot) {
+            return None;
+        }
         if !a.world.tables[slot].live {
-            return point(a, slot, index, key, &bytes()).first().cloned();
+            return point(a, slot, index, key(), &bytes()).first().cloned();
         }
         let table = a.world.store.table(slot);
-        let row = table.find(index, &key).unwrap().cloned();
+        let row = match number {
+            Some(number) => table.find_number(index, number),
+            None => table.find(index, &key()).unwrap(),
+        };
+        let row = row.cloned();
         if row.is_none() {
             let count = table.count();
             note_empty(a, slot, count);

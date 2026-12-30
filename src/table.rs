@@ -842,9 +842,6 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.backend, TableHandleBackend::Host) {
-            if handles::known_empty::<Tbl>() {
-                return None;
-            }
             return handles::find_shared::<Tbl>(Col::ORDINAL, col_val.borrow());
         }
         self.find(col_val).map(Rc::new)
@@ -966,9 +963,6 @@ fn find<Tbl: Table, Col: Index + Column<Table = Tbl>>(
 ) -> Option<Tbl::Row> {
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(backend, TableHandleBackend::Host) {
-        if handles::known_empty::<Tbl>() {
-            return None;
-        }
         return handles::find::<Tbl>(Col::ORDINAL, col_val);
     }
 

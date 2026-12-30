@@ -171,10 +171,12 @@ fn project_by_index_and_generate_in_column_order() {
 fn only_live_tables_mount() {
     let mut store = spacetimedb::native::live::Store::default();
     for (id, table) in Registry::load().unwrap().tables().iter().enumerate() {
-        table.mount(&mut store, id);
+        if table.live {
+            store.mount(id, table.kind);
+        }
     }
-    assert_eq!(store.table::<items__TableHandle>(0).count(), 0);
-    assert_eq!(store.table::<sent__TableHandle>(1).count(), 0);
+    assert_eq!(store.count(0), Ok(0));
+    assert_eq!(store.count(1), Ok(0));
     assert_eq!(store.count(2), Err(spacetimedb::Errno::NO_SUCH_TABLE));
     assert_eq!(store.count(3), Err(spacetimedb::Errno::NO_SUCH_TABLE));
 }

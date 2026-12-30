@@ -227,6 +227,12 @@ impl Index {
         }
     }
 
+    #[inline]
+    pub fn find_number(&self, number: u64) -> Option<&Entry> {
+        debug_assert!(self.unique);
+        self.numbers.get(&number)
+    }
+
     pub fn insert(&mut self, key: Key, slot: Slot, row: &AnyRow, layer: Layer) {
         if self.unique
             && let Some(id) = key.number()
