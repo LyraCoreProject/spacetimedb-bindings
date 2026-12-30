@@ -16,6 +16,8 @@ pub const PANIC: Status = 2;
 pub const FAILURE: Status = 3;
 pub const UNIQUE: Status = 12;
 pub const MISSING: Status = 13;
+/// A generated column is zero or too large for its table.
+pub const OVERFLOW: Status = 14;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

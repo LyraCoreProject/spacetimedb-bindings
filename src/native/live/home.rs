@@ -15,7 +15,8 @@ pub trait Home: Default + 'static {
     type Row;
     /// Gives every row, in any order.
     fn all(&self, each: &mut dyn FnMut(&Self::Row));
-    /// A write as a row, from SQL or a reload. Fails if another row has the place of `after`.
+    /// A write as a row, from SQL or a reload. Fails if another row has the place of
+    /// `after`, or with `AUTO_INC_OVERFLOW` if the home cannot keep its id.
     fn write(&mut self, before: Option<&Self::Row>, after: Option<&Self::Row>)
     -> Result<(), Errno>;
     /// Each row that this call left as another one, before and after. Asked before [`Self::end`], and only
@@ -38,6 +39,12 @@ pub trait HomeTable: Table + LiveTable {
         handles::home_mut(Self::slot(), |home| {
             change(home.downcast_mut().expect("one home for each table"))
         })
+    }
+
+    /// Fills the generated columns of a new row, from the same sequences as an SQL insert.
+    fn numbered(&self, mut row: Self::Row) -> Self::Row {
+        handles::generate(Self::slot(), &mut row).expect("the next number of a sequence");
+        row
     }
 }
 

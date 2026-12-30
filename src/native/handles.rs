@@ -143,6 +143,14 @@ pub fn home_mut<R>(slot: usize, change: impl FnOnce(&mut dyn Any) -> R) -> R {
     with(|a| change(a.world.store.home_mut(slot)))
 }
 
+/// Fills the generated columns of a new row of a live table.
+pub fn generate(slot: usize, row: &mut dyn Any) -> Result<(), Errno> {
+    with(|a| {
+        let bound = &a.world.tables[slot];
+        (bound.kind.generate)(row, &mut |column| a.ctx.next(bound.id, column).map_err(errno))
+    })
+}
+
 /// `false` for a table with a home.
 pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) -> bool {
     with(|a| {

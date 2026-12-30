@@ -5,13 +5,14 @@
 mod host;
 
 use host::World;
-use spacetimedb::native::abi::{ADDED, DELETE, INSERT, REMOVED, UNIQUE};
+use spacetimedb::native::abi::{ADDED, DELETE, INSERT, OVERFLOW, REMOVED, UNIQUE};
 use spacetimedb::native::live::{Home, HomeTable};
 use spacetimedb::{Errno, ReducerContext, Table, reducer, table};
 
 #[table(accessor = volatile_dot, home = Dots, index(accessor = by_x, btree(columns = [x])))]
 struct Dot {
     #[primary_key]
+    #[auto_inc]
     id: u32,
     x: u32,
 }
@@ -56,6 +57,9 @@ impl Home for Dots {
             self.set(dot.id, None);
         }
         if let Some(dot) = after {
+            if dot.id > 1_000 {
+                return Err(Errno::AUTO_INC_OVERFLOW);
+            }
             if self.x.get(dot.id as usize).is_some_and(Option::is_some) {
                 return Err(Errno::UNIQUE_ALREADY_EXISTS);
             }
@@ -126,6 +130,15 @@ fn expect_x(ctx: &ReducerContext, id: u32) {
     assert_eq!(x, Some(10 * id));
 }
 
+#[reducer]
+fn add_two(ctx: &ReducerContext, x: u32) {
+    let dots = ctx.db.volatile_dot();
+    for _ in 0..2 {
+        let new = dots.numbered(Dot { id: 0, x });
+        dots.home_mut(|dots| dots.set(new.id, Some(new.x)));
+    }
+}
+
 fn row(id: u32, x: u32) -> Vec<u8> {
     [id.to_le_bytes(), x.to_le_bytes()].concat()
 }
@@ -154,8 +167,18 @@ fn sql_reads_and_writes_the_facts_as_rows() {
     assert_rows(&world, &[(1, 10), (2, 20), (5, 50)]);
 
     assert_eq!(world.sql("volatile_dot", INSERT, &row(1, 11)), Err(UNIQUE));
+    assert_eq!(world.sql("volatile_dot", INSERT, &row(1_001, 11)), Err(OVERFLOW));
     assert_rows(&world, &[(1, 10), (2, 20), (5, 50)]);
     world.call("expect_x", 5);
+}
+
+#[test]
+fn a_rule_and_sql_number_new_rows_from_one_sequence() {
+    let world = World::open();
+    world.call("add_two", 7);
+    assert_eq!(world.sql("volatile_dot", INSERT, &row(0, 9)), Ok(0));
+    world.call("add_two", 8);
+    assert_rows(&world, &[(1, 7), (2, 7), (3, 9), (4, 8), (5, 8)]);
 }
 
 #[test]

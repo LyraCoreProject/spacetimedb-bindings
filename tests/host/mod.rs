@@ -9,6 +9,8 @@ use std::ptr;
 thread_local! {
     /// This call cleared the saved tables.
     static CLEARED: Cell<bool> = const { Cell::new(false) };
+    /// The last number that a sequence gave.
+    static NUMBER: Cell<i128> = const { Cell::new(0) };
 }
 
 unsafe extern "C" fn scan(_: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> abi::Status {
@@ -37,8 +39,10 @@ unsafe extern "C" fn count(_: abi::Handle, _: u32, count: *mut u64) -> abi::Stat
     abi::OK
 }
 
-unsafe extern "C" fn sequence(_: abi::Handle, _: u32, _: u16, _: *mut [u8; 16]) -> abi::Status {
-    abi::FAILURE
+unsafe extern "C" fn sequence(_: abi::Handle, _: u32, _: u16, next: *mut [u8; 16]) -> abi::Status {
+    NUMBER.set(NUMBER.get() + 1);
+    unsafe { next.write(NUMBER.get().to_le_bytes()) };
+    abi::OK
 }
 
 unsafe extern "C" fn time(_: abi::Handle, micros: *mut i64) -> abi::Status {

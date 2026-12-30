@@ -165,6 +165,7 @@ fn status(err: Errno) -> abi::Status {
     match err {
         Errno::UNIQUE_ALREADY_EXISTS => abi::UNIQUE,
         Errno::NO_SUCH_ROW => abi::MISSING,
+        Errno::AUTO_INC_OVERFLOW => abi::OVERFLOW,
         _ => abi::FAILURE,
     }
 }

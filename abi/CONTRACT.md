@@ -19,7 +19,8 @@ until its immediate invocation returns. Only copy from a sink or row visitor.
 Never reenter a store from its visitor. No Rust layout, destructor, allocator or
 unwind crosses this boundary. Catch panics inside each entry and callback, return
 PANIC and propagate failed callbacks. The Host remembers callback failures even
-if ignored, except recoverable UNIQUE and MISSING. FAILURE covers all other faults.
+if ignored, except recoverable UNIQUE and MISSING. An edit gives OVERFLOW
+if a home cannot keep the id of the row. FAILURE covers all other faults.
 
 ## Registry and tables
 
