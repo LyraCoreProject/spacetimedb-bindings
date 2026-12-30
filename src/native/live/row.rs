@@ -1,6 +1,6 @@
 //! Rows without their type, so that one copy of the store's code serves every table.
 use super::super::{Row, abi};
-use super::{Key, decode};
+use super::{Key, NewHome, decode};
 use crate::table::IndexDesc;
 use crate::{Errno, Table, bsatn};
 use std::any::Any;
@@ -32,6 +32,7 @@ pub struct Kind {
     /// Whether `saved` can read a row in its page.
     pub page: bool,
     pub size: usize,
+    pub home: Option<NewHome>,
     pub key: fn(&dyn Any, usize) -> Key,
     /// The indexes that give the two rows different keys, one bit each.
     pub changed_keys: fn(&dyn Any, &dyn Any) -> u32,
@@ -68,6 +69,7 @@ trait HasKind: Table {
         scheduled: Self::SCHEDULE.is_some(),
         page: Self::PAGE,
         size: size_of::<Self::Row>(),
+        home: Self::HOME,
         key: |row, index| Self::key(typed_ref(row), index),
         changed_keys: |a, b| Self::changed_keys(typed_ref(a), typed_ref(b)),
         same: |a, b| Self::same_row(typed_ref(a), typed_ref(b)),

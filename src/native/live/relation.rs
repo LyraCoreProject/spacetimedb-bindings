@@ -371,6 +371,20 @@ impl Relation {
         }
     }
 
+    /// Each place that this call wrote, with its row before and after.
+    pub(super) fn edited<E>(
+        &self,
+        each: &mut dyn FnMut(Option<&AnyRow>, Option<&AnyRow>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (i, Edit { slot, before }) in self.edits.iter().enumerate() {
+            let row = &self.rows[*slot as usize];
+            if row.edit == i as u32 {
+                each(before.as_ref(), row.value.as_ref())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The rows that stay after this call, and its net changes.
     pub fn changed(&self) -> (u64, u64, u64) {
         let (mut added, mut removed) = (0, 0);

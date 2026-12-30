@@ -1,13 +1,16 @@
+mod home;
 mod index;
 mod key;
 mod relation;
 mod row;
 
+use home::Homed;
+pub use home::{Home, HomeTable, NewHome};
 pub use key::{Key, Query};
 pub(super) use relation::tell;
 pub use relation::{Relation, Rows, Watcher};
 pub use row::{AnyRow, Kind, Next, typed, typed_ref};
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::rc::Rc;
 
 use crate::table::SequenceTrigger;
@@ -22,6 +25,7 @@ pub trait LiveTable: Sized + 'static {
         super::slot(Self::TABLE_NAME)
     }
 
+    const HOME: Option<NewHome> = None;
     const PAGE: bool = false;
     fn page(_bytes: &[u8], _offsets: &[u16]) -> Option<Self::Row>
     where
@@ -39,7 +43,10 @@ pub trait LiveTable: Sized + 'static {
         Self: Table,
     {
         let changed = |&i: &usize| Self::key(a, i) != Self::key(b, i);
-        (0..Self::INDEXES.len()).filter(changed).map(|i| 1 << i).sum()
+        (0..Self::INDEXES.len())
+            .filter(changed)
+            .map(|i| 1 << i)
+            .sum()
     }
     fn copy_row(row: &Self::Row) -> Self::Row
     where
@@ -51,7 +58,10 @@ pub trait LiveTable: Sized + 'static {
     {
         bsatn::to_vec(a).unwrap() == bsatn::to_vec(b).unwrap()
     }
-    fn generate(row: &mut Self::Row, next: &mut dyn FnMut(u16) -> Result<i128, Errno>) -> Result<(), Errno>
+    fn generate(
+        row: &mut Self::Row,
+        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
+    ) -> Result<(), Errno>
     where
         Self: Table;
 }
@@ -145,6 +155,8 @@ pub enum Mutation<'a> {
     Clear,
 }
 
+const NO_ROWS: &str = "a table with a home is used through its home";
+
 type Sink<'a> = dyn FnMut(Change, &[u8]) -> Result<(), Errno> + 'a;
 
 pub fn decode<R: DeserializeOwned>(mut bytes: &[u8]) -> Result<R, Errno> {
@@ -175,16 +187,9 @@ impl Relation {
     }
 
     fn emit(&self, sink: &mut Sink<'_>) -> Result<(), Errno> {
-        let mut buf = Vec::with_capacity(1_000);
-        let mut result = Ok(());
-        self.changes(&mut |kind, row| {
-            if result.is_ok() {
-                buf.clear();
-                (self.kind.write)(&**row, &mut buf);
-                result = sink(kind, &buf);
-            }
-        });
-        result
+        encoded(self.kind, sink, |send| {
+            self.changes(&mut |change, row| send(change, &**row))
+        })
     }
 
     fn send(
@@ -219,10 +224,50 @@ impl Relation {
     }
 }
 
+/// Gives the sink the bytes of each row, until it fails.
+fn encoded(
+    kind: &Kind,
+    sink: &mut Sink<'_>,
+    changes: impl FnOnce(&mut dyn FnMut(Change, &dyn Any)),
+) -> Result<(), Errno> {
+    let mut buf = Vec::with_capacity(1_000);
+    let mut result = Ok(());
+    changes(&mut |change, row| {
+        if result.is_ok() {
+            buf.clear();
+            (kind.write)(row, &mut buf);
+            result = sink(change, &buf);
+        }
+    });
+    result
+}
+
+enum Stored {
+    Rows(Relation),
+    Home(Homed),
+}
+
+/// The rows of a table: its own, or those that its home shows now.
+enum Shown<'a> {
+    Own(&'a Relation),
+    Made(Box<Relation>),
+}
+
+impl std::ops::Deref for Shown<'_> {
+    type Target = Relation;
+
+    fn deref(&self) -> &Relation {
+        match self {
+            Self::Own(rows) => rows,
+            Self::Made(rows) => rows,
+        }
+    }
+}
+
 /// One writer owns this store. The first write begins a call, finish or undo ends it.
 #[derive(Default)]
 pub struct Store {
-    tables: Vec<Option<Relation>>,
+    tables: Vec<Option<Stored>>,
     touched: Vec<usize>,
     /// Tables that a read found empty, saved ones too. A write, a commit and an undo end that.
     pub empty: Vec<bool>,
@@ -235,24 +280,63 @@ impl Store {
             self.empty.resize(id + 1, false);
         }
         assert!(self.tables[id].is_none(), "duplicate live table number");
-        self.tables[id] = Some(Relation::new(kind));
+        self.tables[id] = Some(match &kind.home {
+            Some(home) => Stored::Home(Homed::new(kind, home)),
+            None => Stored::Rows(Relation::new(kind)),
+        });
     }
 
-    fn get(&self, id: usize) -> Result<&Relation, Errno> {
-        let table = self.tables.get(id).and_then(Option::as_ref);
-        table.ok_or(Errno::NO_SUCH_TABLE)
+    fn get(&self, id: usize) -> Result<Shown<'_>, Errno> {
+        match self.tables.get(id).and_then(Option::as_ref) {
+            Some(Stored::Rows(rows)) => Ok(Shown::Own(rows)),
+            Some(Stored::Home(home)) => Ok(Shown::Made(Box::new(home.rows()))),
+            None => Err(Errno::NO_SUCH_TABLE),
+        }
     }
 
     #[inline]
     pub fn table(&self, id: usize) -> &Relation {
-        self.get(id).expect("unbound table handle")
+        self.rows(id).expect(NO_ROWS)
+    }
+
+    /// Nothing for a table with a home.
+    #[inline]
+    pub fn rows(&self, id: usize) -> Option<&Relation> {
+        match &self.tables[id] {
+            Some(Stored::Rows(rows)) => Some(rows),
+            _ => None,
+        }
+    }
+
+    pub fn home(&self, id: usize) -> &dyn Any {
+        match &self.tables[id] {
+            Some(Stored::Home(home)) => home.value(),
+            _ => panic!("table {id} has no home"),
+        }
+    }
+
+    pub fn home_mut(&mut self, id: usize) -> &mut dyn Any {
+        self.touch(id);
+        match &mut self.tables[id] {
+            Some(Stored::Home(home)) => home.value_mut(),
+            _ => panic!("table {id} has no home"),
+        }
+    }
+
+    fn touch(&mut self, id: usize) {
+        self.empty[id] = false;
+        if !self.touched.contains(&id) {
+            self.touched.push(id);
+        }
     }
 
     /// For a write.
     #[inline]
     pub fn table_mut(&mut self, id: usize) -> &mut Relation {
         self.empty[id] = false;
-        let table = self.tables[id].as_mut().expect("unbound table handle");
+        let Some(Stored::Rows(table)) = &mut self.tables[id] else {
+            panic!("{NO_ROWS}");
+        };
         if !table.touched {
             self.touched.push(id);
             table.touched = true;
@@ -262,15 +346,32 @@ impl Store {
 
     /// The sum of the revisions of all tables.
     pub fn revision(&self) -> u64 {
-        self.tables.iter().flatten().map(|table| table.revision()).sum()
+        (0..self.tables.len()).map(|id| self.revision_of(id)).sum()
     }
 
-    pub fn watch(&mut self, id: usize, changed: Watcher) {
-        self.tables[id].as_mut().expect("unbound table handle").watch(changed);
+    pub fn revision_of(&self, id: usize) -> u64 {
+        match &self.tables[id] {
+            Some(Stored::Rows(rows)) => rows.revision(),
+            Some(Stored::Home(home)) => home.revision,
+            None => 0,
+        }
+    }
+
+    /// `false` for a table with a home, whose writes have no rows.
+    pub fn watch(&mut self, id: usize, changed: Watcher) -> bool {
+        let Some(Stored::Rows(rows)) = &mut self.tables[id] else {
+            return false;
+        };
+        rows.watch(changed);
+        true
     }
 
     pub(crate) fn unwatch(&mut self) {
-        self.tables.iter_mut().flatten().for_each(Relation::unwatch);
+        for table in self.tables.iter_mut().flatten() {
+            if let Stored::Rows(rows) = table {
+                rows.unwatch();
+            }
+        }
     }
 
     pub fn count(&self, id: usize) -> Result<u64, Errno> {
@@ -285,22 +386,15 @@ impl Store {
         self.edit(id, Mutation::Clear, &mut |_| unreachable!())
     }
 
-    pub fn edit(
-        &mut self,
-        id: usize,
-        op: Mutation<'_>,
-        next: &mut Next<'_>,
-    ) -> Result<u64, Errno> {
-        let table = self
-            .tables
-            .get_mut(id)
-            .and_then(Option::as_mut)
-            .ok_or(Errno::NO_SUCH_TABLE)?;
-        self.empty[id] = false;
-        if !self.touched.contains(&id) {
-            self.touched.push(id);
+    pub fn edit(&mut self, id: usize, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
+        if self.tables.get(id).is_none_or(Option::is_none) {
+            return Err(Errno::NO_SUCH_TABLE);
         }
-        table.edit(op, next)
+        self.touch(id);
+        match self.tables[id].as_mut().unwrap() {
+            Stored::Rows(rows) => rows.edit(op, next),
+            Stored::Home(home) => home.edit(op, next),
+        }
     }
 
     pub fn touched(&self) -> &[usize] {
@@ -308,7 +402,11 @@ impl Store {
     }
 
     pub fn changes(&self, id: usize, sink: &mut Sink<'_>) -> Result<(), Errno> {
-        self.get(id)?.emit(sink)
+        match self.tables.get(id).and_then(Option::as_ref) {
+            Some(Stored::Rows(rows)) => rows.emit(sink),
+            Some(Stored::Home(home)) => home.emit(sink),
+            None => Err(Errno::NO_SUCH_TABLE),
+        }
     }
 
     pub fn export(
@@ -340,13 +438,19 @@ impl Store {
             .and_then(Option::as_mut)
             .ok_or(Errno::NO_SUCH_TABLE)?;
         self.empty[id] = false;
-        table.import(bytes)
+        match table {
+            Stored::Rows(rows) => rows.import(bytes),
+            Stored::Home(home) => home.import(bytes),
+        }
     }
 
     fn end(&mut self, commit: bool) {
         for id in self.touched.drain(..) {
             self.empty[id] = false;
-            self.tables[id].as_mut().unwrap().finish(commit);
+            match self.tables[id].as_mut().unwrap() {
+                Stored::Rows(rows) => rows.finish(commit),
+                Stored::Home(home) => home.finish(commit),
+            }
         }
     }
 
