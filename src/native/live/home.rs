@@ -5,6 +5,7 @@ use super::{Change, LiveTable, Mutation, Shown, Sink, encoded};
 use crate::native::handles;
 use crate::{Errno, Table};
 use std::any::Any;
+use std::rc::Rc;
 
 /// Holds the facts of a live table in a form of its own, and shows them as rows.
 ///
@@ -149,12 +150,19 @@ impl Homed {
     }
 
     pub fn edit(&mut self, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
+        self.revision = self.revision.wrapping_add(1);
+        // One new row needs no copy of the others. A test that restores a world inserts many.
+        if let Mutation::Insert(bytes) = op {
+            self.kept = None;
+            let mut row = (self.kind.read)(bytes)?;
+            (self.kind.generate)(Rc::get_mut(&mut row).expect("a new row"), next)?;
+            return self.home.write(None, Some(&*row)).map(|()| 0);
+        }
         let mut rows = match self.kept.take() {
             Some(rows) => rows,
             None => self.make()?,
         };
         let count = rows.edit(op, next)?;
-        self.revision = self.revision.wrapping_add(1);
         rows.edited(&mut |before, after| {
             self.home
                 .write(before.map(|row| &**row), after.map(|row| &**row))
