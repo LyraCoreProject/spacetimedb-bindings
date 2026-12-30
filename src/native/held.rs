@@ -3,7 +3,7 @@
 //! An answer ends when this Module writes a row with its key, at the end of that call, when somebody
 //! else writes to the Shard, or with a reload, which starts a new `World`.
 use super::live::{AnyRow, Key};
-use super::world::{Active, Bound, outside_writes};
+use super::world::{Active, Bound};
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::cell::Cell;
@@ -129,9 +129,9 @@ pub struct Answers {
 
 impl Answers {
     /// `edited` when this call wrote to the table before the first answer.
-    fn new(edited: bool) -> Self {
+    fn new(outside: u64, edited: bool) -> Self {
         Self {
-            outside: outside_writes(),
+            outside,
             kept: Kept::default(),
             changed: Vec::new(),
             clear_at_end: edited,
@@ -194,9 +194,10 @@ pub fn answer(
         return read(a).0.into();
     }
     let edited = a.world.edited(slot);
-    let held = a.world.tables[slot].held.get_or_insert_with(|| Answers::new(edited));
-    if held.outside != outside_writes() {
-        held.outside = outside_writes();
+    let outside = a.world.outside;
+    let held = (a.world.tables[slot].held).get_or_insert_with(|| Answers::new(outside, edited));
+    if held.outside != outside {
+        held.outside = outside;
         held.kept.clear();
     }
     if let Some(rows) = held.kept.get(&key).cloned() {
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn the_count_holds_no_answer_that_went_away() {
-        let mut held = Answers::new(false);
+        let mut held = Answers::new(0, false);
         read(&mut held, 1);
         read(&mut held, 2);
         assert_eq!(held.kept.bytes, 203);
