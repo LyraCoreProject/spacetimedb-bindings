@@ -1,5 +1,5 @@
 use spacetimedb::rt::registry::CallError;
-use spacetimedb::native::{abi, rules, Context, Module, Row, Scan, Table};
+use spacetimedb::native::{abi, rules, Changes, Context, Module, Row, Scan, Table};
 use spacetimedb_lib::db::raw_def::{v10::RawModuleDefV10Builder, v9::btree};
 use spacetimedb_lib::{bsatn, AlgebraicType as Ty, ProductType, RawModuleDef, ScheduleAt, Timestamp};
 
@@ -231,32 +231,30 @@ impl Module for Sample {
         Ok(None)
     }
 
-    fn prepare(
-        &mut self,
-        emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
-    ) -> Result<(), abi::Status> {
+    fn prepare(&mut self, changes: &Changes) -> Result<(), abi::Status> {
         let old = self.before.unwrap_or(self.rows);
         if self.rows.value != old.value {
-            if let Some(value) = old.value {
-                emit(self.live, abi::REMOVED, &bsatn::to_vec(&(KEY, value)).unwrap())?;
-            }
-            if let Some(value) = self.rows.value {
-                emit(self.live, abi::ADDED, &bsatn::to_vec(&(KEY, value)).unwrap())?;
-            }
+            let row = |value: u32| bsatn::to_vec(&(KEY, value)).unwrap();
+            send(changes, self.live, old.value.map(row), self.rows.value.map(row))?;
         }
         if self.rows.alarm != old.alarm {
-            if let Some(row) = old.alarm {
-                emit(self.alarm, abi::REMOVED, &bsatn::to_vec(&row).unwrap())?;
-            }
-            if let Some(row) = self.rows.alarm {
-                emit(self.alarm, abi::ADDED, &bsatn::to_vec(&row).unwrap())?;
-            }
+            let row = |row: (u64, ScheduleAt)| bsatn::to_vec(&row).unwrap();
+            send(changes, self.alarm, old.alarm.map(row), self.rows.alarm.map(row))?;
         }
-        for value in &self.events {
-            emit(self.event, abi::EVENT, &value.to_le_bytes())?;
-        }
+        let mut events: Vec<_> = self.events.iter().map(|value| value.to_le_bytes().to_vec()).collect();
         if self.bad_delta {
-            emit(self.event, abi::EVENT, &[])?;
+            events.push(Vec::new());
+        }
+        let changed = abi::Changed {
+            table: self.event.0,
+            rows: 0,
+            added: events.len() as u64,
+            removed: 0,
+        };
+        if !events.is_empty() && changes.table(changed)? {
+            for row in &events {
+                changes.emit(self.event, abi::EVENT, row)?;
+            }
         }
         Ok(())
     }
@@ -324,4 +322,23 @@ impl Module for Sample {
             Err(abi::FAILURE)
         }
     }
+}
+
+/// Tells the Host about the change of a table with at most one row.
+fn send(changes: &Changes, table: Table, before: Option<Vec<u8>>, after: Option<Vec<u8>>) -> Result<(), abi::Status> {
+    let changed = abi::Changed {
+        table: table.0,
+        rows: after.is_some().into(),
+        added: after.is_some().into(),
+        removed: before.is_some().into(),
+    };
+    if changes.table(changed)? {
+        if let Some(row) = before {
+            changes.emit(table, abi::REMOVED, &row)?;
+        }
+        if let Some(row) = after {
+            changes.emit(table, abi::ADDED, &row)?;
+        }
+    }
+    Ok(())
 }

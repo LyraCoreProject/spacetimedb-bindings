@@ -1,6 +1,6 @@
 use super::held::Answers;
 use super::live::{self, Change, Kind, Mutation, Query, Store, Watcher};
-use super::{Context, Module, Scan, Table, abi, rules};
+use super::{Changes, Context, Module, Scan, Table, abi, rules};
 use crate::rt::registry::{CallError, Registry};
 use crate::{AuthCtx, ConnectionId, Errno, Identity, JwtClaims, Local, ReducerContext, Timestamp};
 use smallvec::{SmallVec, smallvec};
@@ -354,12 +354,14 @@ impl Module for World {
         Ok(None)
     }
 
-    fn prepare(
-        &mut self,
-        emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
-    ) -> Result<(), abi::Status> {
+    fn prepare(&mut self, changes: &Changes) -> Result<(), abi::Status> {
         for &slot in self.store.touched() {
             let id = self.tables[slot].id;
+            let (rows, added, removed) = self.store.table(slot).changed();
+            let changed = abi::Changed { table: id.0, rows, added, removed };
+            if added + removed == 0 || !changes.table(changed)? {
+                continue;
+            }
             let mut failure = abi::FAILURE;
             self.store
                 .changes(slot, &mut |kind, row| {
@@ -368,7 +370,7 @@ impl Module for World {
                         Change::Added => abi::ADDED,
                         Change::Event => abi::EVENT,
                     };
-                    emit(id, kind, row).map_err(|s| {
+                    changes.emit(id, kind, row).map_err(|s| {
                         failure = s;
                         Errno::HOST_CALL_FAILURE
                     })

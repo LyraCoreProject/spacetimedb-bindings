@@ -62,6 +62,15 @@ const NO_RESULT: abi::Sink = abi::Sink {
     write: result,
 };
 
+/// What the Host gets at the end of a call.
+#[allow(dead_code)]
+pub struct Changes {
+    read: u32,
+    /// Name, rows after the call, added and removed ones.
+    pub tables: Vec<(&'static str, u64, u64, u64)>,
+    pub rows: Vec<(u32, Vec<u8>)>,
+}
+
 pub struct World(abi::Handle);
 
 impl World {
@@ -86,6 +95,38 @@ impl World {
         let mut world = ptr::null_mut();
         assert_eq!(unsafe { (RULES.open)(&open, &mut world) }, abi::OK);
         Self(world)
+    }
+
+    /// The changes of the call that the Host gets when it reads only the table with this name.
+    #[allow(dead_code)]
+    pub fn changes(&self, reducer: &str, id: u32, read: &str) -> Changes {
+        unsafe extern "C" fn table(ctx: abi::Handle, changed: abi::Changed, read: *mut bool) -> abi::Status {
+            let changes = unsafe { &mut *ctx.cast::<Changes>() };
+            unsafe { read.write(changes.read == changed.table) };
+            let abi::Changed { table, rows, added, removed } = changed;
+            changes.tables.push((Registry::load().unwrap().tables()[table as usize].source_name, rows, added, removed));
+            abi::OK
+        }
+        unsafe extern "C" fn emit(ctx: abi::Handle, table: u32, kind: u32, row: abi::Bytes) -> abi::Status {
+            let changes = unsafe { &mut *ctx.cast::<Changes>() };
+            assert_eq!(changes.read, table);
+            changes.rows.push((kind, unsafe { row.get() }.to_vec()));
+            abi::OK
+        }
+        assert_eq!(self.run(reducer, id), abi::OK);
+        let mut changes = Changes {
+            read: native::slot(read) as u32,
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
+        let sink = abi::Changes {
+            ctx: ptr::from_mut(&mut changes).cast(),
+            table,
+            emit,
+        };
+        assert_eq!(unsafe { (RULES.prepare)(self.0, sink) }, abi::OK);
+        assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
+        changes
     }
 
     pub fn call(&self, reducer: &str, id: u32) {

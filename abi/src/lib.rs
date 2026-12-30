@@ -4,7 +4,7 @@
 use core::ffi::c_void;
 use core::mem::size_of;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const SYMBOL: &[u8] = b"lyracore_rules\0";
 pub type Entry = unsafe extern "C" fn() -> *const Header;
 pub type Handle = *mut c_void;
@@ -145,10 +145,22 @@ pub const ADDED: u32 = 1;
 pub const REMOVED: u32 = 2;
 pub const EVENT: u32 = 3;
 
+/// What one call did to a live table. The added and removed rows are net.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Changed {
+    pub table: u32,
+    pub rows: u64,
+    pub added: u64,
+    pub removed: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Changes {
     pub ctx: Handle,
+    /// Sets the flag if the Host reads the rows of this table.
+    pub table: unsafe extern "C" fn(Handle, Changed, *mut bool) -> Status,
     pub emit: unsafe extern "C" fn(Handle, u32, u32, Bytes) -> Status,
 }
 
