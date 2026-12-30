@@ -8,7 +8,7 @@ pub use index::Entries;
 pub use key::{Key, Query};
 pub use relation::{Relation, Watcher};
 pub use row::{AnyRow, Kind, Next, typed, typed_ref};
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 use std::rc::Rc;
 
 use crate::table::SequenceTrigger;
