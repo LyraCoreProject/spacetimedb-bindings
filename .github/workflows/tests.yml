@@ -26,10 +26,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-      - name: Build every test
-        run: cargo test --features test-utils --no-run
+      # The test_utils test needs crates of the engine that compile only with the engine's lock file.
+      - name: Build the tests
+        run: cargo test --no-run
       - name: Run the tests
-        run: cargo test --features test-utils --no-fail-fast
+        run: cargo test --no-fail-fast
       - name: Build the sample rules
         if: ${{ !cancelled() }}
         working-directory: tests/native-module
