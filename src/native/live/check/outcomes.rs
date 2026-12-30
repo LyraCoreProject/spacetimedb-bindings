@@ -79,11 +79,11 @@ pub fn snapshots() {
     );
     assert!(table.find(0, &Key::from(&2u64)).unwrap().is_none());
     let mut pending = table.scan(3, query.clone()).unwrap();
-    assert_eq!(store.clear(0).unwrap(), 20);
+    assert_eq!(store.clear(0).unwrap(), 19, "the failed write already took row 2");
     store.undo();
     assert_eq!(before, snapshot(&store));
 
-    // A deletion shifts every later posting. Exercise both replacement and undo.
+    // A deletion and an update in one group, and their undo.
     let mut table = Typed(store.table_mut(0));
     table.0.delete(&row(1));
     table
@@ -96,15 +96,9 @@ pub fn snapshots() {
             &mut explicit,
         )
         .unwrap();
-    assert_eq!(
-        table
-            .scan(3, query.clone())
-            .unwrap()
-            .next()
-            .unwrap()
-            .payload,
-        42
-    );
+    // The last row took the place of the deleted one, and row 17 kept its own.
+    let rows: Vec<_> = table.scan(3, query.clone()).unwrap().collect();
+    assert_eq!((rows[0].guid, rows[16].payload), (20, 42));
     store.undo();
     assert_eq!(before, snapshot(&store));
 
@@ -129,13 +123,14 @@ pub fn snapshots() {
     store.finish();
     assert!(old.by_ref().map(|r| r.guid).eq(2..=20));
     assert!(all.by_ref().map(|r| r.guid).eq(1..=20));
+    let last = std::iter::once(20);
     assert!(
         pending
             .by_ref()
             .map(|r| r.guid)
-            .eq((1..=20).filter(|&i| i != 2))
+            .eq(std::iter::once(1).chain(last).chain(3..20))
     );
-    let mut table = Typed(store.table_mut(0));
+    let table = Typed(store.table_mut(0));
     assert_eq!(table.0.distinct(2).unwrap(), 1);
     assert_eq!(table.0.delete_scan(3, query).unwrap(), 20);
     store.undo();
@@ -144,7 +139,7 @@ pub fn snapshots() {
     let mut copy = world();
     store.export(0, &mut |bytes| copy.import(0, bytes)).unwrap();
     assert!(copy.touched().is_empty());
-    // Import rebuilds equal-key groups in the physical order of the export.
+    // Import rebuilds equal-key groups in the order of the export.
     let rows = Typed(store.table(0))
         .iter()
         .map(|r| (*r).clone())
@@ -175,6 +170,58 @@ pub fn snapshots() {
     copy.finish();
     assert_eq!(copy.count(0).unwrap(), 19);
     assert_eq!(store.count(0).unwrap(), 20);
+}
+
+/// An update with the same keys keeps the place of a row, and only a scan after it shows it.
+pub fn places() {
+    let mut store = world();
+    for i in 1..=5 {
+        Typed(store.table_mut(0))
+            .insert(row(i), &mut explicit)
+            .unwrap();
+    }
+    store.finish();
+    let before = snapshot(&store);
+    let area = Query::Point(Key::from(&1u8));
+    let guids = |scans: &[Vec<Row>]| {
+        let of = |rows: &Vec<Row>| rows.iter().map(|r| r.guid).collect::<Vec<_>>();
+        scans.iter().map(of).collect::<Vec<_>>()
+    };
+    let changed = |payload| Row { payload, ..row(2) };
+    let elsewhere = |payload| Row {
+        cell: 7,
+        ..changed(payload)
+    };
+
+    let mut table = Typed(store.table_mut(0));
+    let open = table.scan(3, area.clone()).unwrap();
+    table.update(0, changed(20), &mut explicit).unwrap();
+    assert!(open.map(|r| r.payload).eq(1..=5));
+    let now = snapshot(&store);
+    assert_eq!(guids(&now), guids(&before));
+    assert!(now.iter().all(|rows| rows[1] == changed(20)));
+
+    // The same keys, new keys, the same new keys and the old keys again. Then the call fails.
+    let mut table = Typed(store.table_mut(0));
+    for next in [elsewhere(21), elsewhere(22), changed(23), changed(24)] {
+        table.update(0, next, &mut explicit).unwrap();
+    }
+    assert_eq!(
+        guids(&snapshot(&store))[2],
+        [1, 5, 3, 4, 2],
+        "the last row takes the place that a row left"
+    );
+    store.undo();
+    assert_eq!(before, snapshot(&store));
+
+    // Without a first write that keeps the keys.
+    let mut table = Typed(store.table_mut(0));
+    table.0.delete(&row(4));
+    table.update(0, elsewhere(25), &mut explicit).unwrap();
+    table.insert(row(6), &mut explicit).unwrap();
+    table.insert(row(4), &mut explicit).unwrap();
+    store.undo();
+    assert_eq!(before, snapshot(&store));
 }
 
 /// The undo of a write that ended in its watcher names the old row again.
@@ -274,7 +321,8 @@ pub fn bsatn_edits() {
     table
         .0
         .changes(&mut |kind, row| net.push((kind, typed_ref::<Row>(&**row).guid)));
-    assert_eq!(net, [(Change::Added, 2)]);
+    let came = [(Change::Added, 2), (Change::Added, 1)];
+    assert_eq!(net, [&[(Change::Removed, 1)], &came[..]].concat());
     store.undo();
 
     let changed = to_vec(&Row { cell: 5, ..row(1) }).unwrap();

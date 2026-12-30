@@ -33,6 +33,8 @@ pub struct Kind {
     pub page: bool,
     pub size: usize,
     pub key: fn(&dyn Any, usize) -> Key,
+    /// The indexes that give the two rows different keys, one bit each.
+    pub changed_keys: fn(&dyn Any, &dyn Any) -> u32,
     /// Whether both rows have the same BSATN bytes.
     pub same: fn(&dyn Any, &dyn Any) -> bool,
     pub write: fn(&dyn Any, &mut Vec<u8>),
@@ -67,6 +69,7 @@ trait HasKind: Table {
         page: Self::PAGE,
         size: size_of::<Self::Row>(),
         key: |row, index| Self::key(typed_ref(row), index),
+        changed_keys: |a, b| Self::changed_keys(typed_ref(a), typed_ref(b)),
         same: |a, b| Self::same_row(typed_ref(a), typed_ref(b)),
         write: |row, bytes| {
             bsatn::to_writer(bytes, typed_ref::<Self::Row>(row)).expect("rows are BSATN encodable")

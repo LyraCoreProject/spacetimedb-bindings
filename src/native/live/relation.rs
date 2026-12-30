@@ -1,43 +1,45 @@
-use super::index::{Entries, Index, Layer, Slot};
-use super::order::{EMPTY, Order};
+use super::index::{Index, Slot, Slots};
 use super::row::{AnyRow, Kind};
 use super::{Change, Key, Query};
 use crate::Errno;
 use crate::table::IndexAlgo;
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::any::Any;
 
-const CLEAN: usize = usize::MAX;
+const CLEAN: u32 = u32::MAX;
 
 struct Row {
     value: Option<AnyRow>,
-    edit: usize,
-    position: usize,
+    /// The first edit of this call, or [`CLEAN`].
+    edit: u32,
 }
 
 struct Edit {
     slot: Slot,
     before: Option<AnyRow>,
-    pending: usize,
-    keys_unchanged: bool,
 }
+
+/// What a scan found, as it was then. Later writes do not change it.
+pub type Rows = smallvec::IntoIter<[AnyRow; 4]>;
 
 /// Gets the row before and after a write. See [`crate::Table::on_write`].
 pub type Watcher = Box<dyn Fn(Option<&dyn Any>, Option<&dyn Any>)>;
 
-/// The rows of one table.
+/// The rows of one table. A row that stays in the table keeps its place in every scan, unless an index
+/// gives it another key.
 pub struct Relation {
     pub(super) kind: &'static Kind,
     pub(super) touched: bool,
     indexes: Vec<Index>,
+    /// One bit each.
+    every_index: u32,
     identity: Option<usize>,
     rows: Vec<Row>,
     free: Vec<Slot>,
-    committed: Order,
-    inserts: Order,
+    /// The writes of this call. An undo runs them backwards, so that every order comes back.
     edits: Vec<Edit>,
-    removed: FxHashMap<Key, Slot>,
+    /// The places of the index entries that those writes took away.
+    places: Vec<u32>,
     count: u64,
     revision: u64,
     watch: Vec<Watcher>,
@@ -71,6 +73,7 @@ impl Relation {
             .iter()
             .map(|&desc| Index::new(desc, kind.unique))
             .collect();
+        assert!(indexes.len() <= 32, "a bit for each index");
         let identity = kind
             .primary_key
             .and_then(|pk| {
@@ -83,14 +86,13 @@ impl Relation {
         Self {
             kind,
             touched: false,
+            every_index: ((1u64 << indexes.len()) - 1) as u32,
             indexes,
             identity,
             rows: Vec::new(),
             free: Vec::new(),
-            committed: Order::default(),
-            inserts: Order::default(),
             edits: Vec::new(),
-            removed: FxHashMap::default(),
+            places: Vec::new(),
             count: 0,
             revision: 0,
             watch: Vec::new(),
@@ -118,14 +120,6 @@ impl Relation {
         self.watch.clear();
     }
 
-    /// Names a write to the slot, after [`Self::record`] and before the row changes.
-    #[inline]
-    fn tell(&self, slot: Slot, after: Option<&dyn Any>) {
-        if !self.watch.is_empty() {
-            tell(&self.watch, self.rows[slot].value.as_deref(), after);
-        }
-    }
-
     fn index(&self, index: usize) -> Result<&Index, Errno> {
         self.indexes.get(index).ok_or(Errno::NO_SUCH_INDEX)
     }
@@ -140,332 +134,225 @@ impl Relation {
     }
 
     #[inline]
+    fn row(&self, slot: Slot) -> &AnyRow {
+        let row = self.rows[slot as usize].value.as_ref();
+        row.expect("an index entry has a row")
+    }
+
+    #[inline]
     pub fn find(&self, index: usize, key: &Key) -> Result<Option<&AnyRow>, Errno> {
-        Ok(self.unique(index)?.find(key).map(|entry| &entry.1))
+        Ok(self.unique(index)?.find(key).map(|slot| self.row(slot)))
     }
 
     /// [`Self::find`] with [`Key::number`] in a unique index.
     #[inline]
     pub fn find_number(&self, index: usize, number: u64) -> Option<&AnyRow> {
-        self.indexes[index].find_number(number).map(|entry| &entry.1)
+        let slot = self.indexes[index].find_number(number)?;
+        Some(self.row(slot))
     }
 
-    pub fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
-        let visible = |slot: Slot| self.rows[slot].value.is_some() && !self.inserted(slot);
-        let rows = self.index(index)?.scan(query, &visible)?;
-        // Locking chains the insert table before the committed index.
-        Ok(if self.edits.is_empty() {
-            rows
-        } else {
-            rows.partition(&|slot| self.inserted(slot))
-        })
+    pub fn scan(&self, index: usize, query: Query) -> Result<Rows, Errno> {
+        let slots = self.slots(index, query)?;
+        let rows = slots.into_iter().map(|slot| self.row(slot).clone());
+        Ok(rows.collect::<SmallVec<_>>().into_iter())
     }
 
-    pub fn iter(&self) -> Entries {
-        let mut rows = Entries::new();
-        // Full scans visit unchanged committed rows, then the insert table.
-        for slot in self.visible() {
-            rows.single((slot, self.rows[slot].value.as_ref().unwrap().clone()));
-        }
-        rows
+    pub(crate) fn slots(&self, index: usize, query: Query) -> Result<Slots, Errno> {
+        self.index(index)?.scan(query)
     }
 
-    fn visible(&self) -> impl Iterator<Item = Slot> + '_ {
-        self.committed
-            .rows()
-            .filter(|&slot| self.rows[slot].value.is_some() && !self.inserted(slot))
-            .chain(self.inserts.rows())
-    }
-
-    fn inserted(&self, slot: Slot) -> bool {
-        let edit = self.rows[slot].edit;
-        edit != CLEAN && self.edits[edit].pending != EMPTY
+    pub fn iter(&self) -> Rows {
+        self.values().cloned().collect::<SmallVec<_>>().into_iter()
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &AnyRow> {
-        self.visible()
-            .map(|slot| self.rows[slot].value.as_ref().unwrap())
-    }
-
-    fn identity_key(&self, row: &dyn Any) -> Key {
-        match self.identity {
-            Some(i) => (self.kind.key)(row, i),
-            None => Key::Scalar(crate::AlgebraicValue::Bytes(self.kind.bytes(row).into())),
-        }
+        self.rows.iter().filter_map(|row| row.value.as_ref())
     }
 
     fn exact(&self, row: &dyn Any) -> Option<Slot> {
         if let Some(i) = self.identity {
-            let (slot, found) = self.indexes[i].find(&(self.kind.key)(row, i))?;
-            return (self.kind.same)(&**found, row).then_some(*slot);
+            let slot = self.indexes[i].find(&(self.kind.key)(row, i))?;
+            return (self.kind.same)(&**self.row(slot), row).then_some(slot);
         }
         let target = self.kind.bytes(row);
-        self.rows
-            .iter()
-            .position(|r| (r.value.as_ref()).is_some_and(|v| self.kind.bytes(&**v) == target))
+        let same =
+            |row: &Row| (row.value.as_ref()).is_some_and(|v| self.kind.bytes(&**v) == target);
+        self.rows.iter().position(same).map(|slot| slot as Slot)
     }
 
     fn record(&mut self, slot: Slot) {
-        let row = &mut self.rows[slot];
+        let row = &mut self.rows[slot as usize];
+        let before = row.value.clone();
         if row.edit == CLEAN {
-            row.edit = self.edits.len();
-            self.edits.push(Edit {
-                slot,
-                before: row.value.clone(),
-                pending: EMPTY,
-                keys_unchanged: row.value.is_some(),
-            });
-            // Finish must not allocate after the engine has committed.
-            self.free.reserve(self.edits.len());
-            self.committed.reserve(self.edits.len());
+            row.edit = self.edits.len() as u32;
         }
+        self.edits.push(Edit { slot, before });
+    }
+
+    /// Changes the row of a recorded slot, and only the indexes in `changed`. A watcher can end the call,
+    /// so they hear of it last.
+    fn put(&mut self, slot: Slot, row: Option<AnyRow>, changed: u32) {
+        let place = &mut self.rows[slot as usize].value;
+        let before = std::mem::replace(place, row.clone());
+        for (i, index) in chosen(&mut self.indexes, changed) {
+            if let Some(before) = &before {
+                let place = index.unlink(&(self.kind.key)(&**before, i), slot);
+                self.places.push(place);
+            }
+            if let Some(row) = &row {
+                index.link((self.kind.key)(&**row, i), slot);
+            }
+        }
+        if row.is_none() {
+            self.free.push(slot);
+        }
+        self.count = self.count + u64::from(row.is_some()) - u64::from(before.is_some());
         self.revision = self.revision.wrapping_add(1);
+        tell(&self.watch, before.as_deref(), row.as_deref());
     }
 
-    fn layer(&self, slot: Slot) -> Layer {
-        if self.inserted(slot) {
-            Layer::Inserted(self.edits[self.rows[slot].edit].pending)
-        } else {
-            Layer::Committed(self.rows[slot].position)
+    /// Undoes the last edit.
+    fn put_back(&mut self, Edit { slot, before }: Edit) {
+        let place = &mut self.rows[slot as usize];
+        place.edit = CLEAN;
+        let row = std::mem::replace(&mut place.value, before.clone());
+        let changed = match (&row, &before) {
+            (Some(row), Some(before)) => (self.kind.changed_keys)(&**row, &**before),
+            _ => self.every_index,
+        };
+        for (i, index) in chosen(&mut self.indexes, changed).rev() {
+            if let Some(row) = &row {
+                index.unlink(&(self.kind.key)(&**row, i), slot);
+            }
+            if let Some(before) = &before {
+                let place = self.places.pop().expect("a place for each entry");
+                index.link_back((self.kind.key)(&**before, i), slot, place);
+            }
         }
-    }
-
-    fn unlink(&mut self, slot: Slot, layer: Layer) {
-        let row = self.rows[slot].value.take().unwrap();
-        for (i, index) in self.indexes.iter_mut().enumerate() {
-            index.remove(&(self.kind.key)(&*row, i), slot, layer);
+        match (&row, &before) {
+            (Some(_), None) => self.free.push(slot),
+            (None, Some(_)) => drop(self.free.pop()),
+            _ => {}
         }
-        self.count -= 1;
-    }
-
-    fn link(&mut self, slot: Slot, row: AnyRow, keys: impl Iterator<Item = Key>, layer: Layer) {
-        let entry = &mut self.rows[slot];
-        for (index, key) in self.indexes.iter_mut().zip(keys) {
-            index.insert(key, slot, &row, layer);
-        }
-        entry.value = Some(row);
-        self.count += 1;
+        self.count = self.count + u64::from(before.is_some()) - u64::from(row.is_some());
+        tell(&self.watch, row.as_deref(), before.as_deref());
     }
 
     fn remove(&mut self, slot: Slot) {
-        let layer = self.layer(slot);
         self.record(slot);
-        self.tell(slot, None);
-        let edit = &mut self.edits[self.rows[slot].edit];
-        edit.keys_unchanged = false;
-        if edit.pending != EMPTY {
-            self.inserts.delete(edit.pending);
-            edit.pending = EMPTY;
-        }
-        if let Some(before) = &edit.before {
-            let before = before.clone();
-            self.removed.insert(self.identity_key(&*before), slot);
-        }
-        self.unlink(slot, layer);
+        self.put(slot, None, self.every_index);
     }
 
     pub fn delete(&mut self, row: &dyn Any) -> bool {
-        let Some(slot) = self.exact(row) else {
-            return false;
-        };
-        self.remove(slot);
-        true
+        let slot = self.exact(row);
+        slot.into_iter().for_each(|slot| self.remove(slot));
+        slot.is_some()
     }
 
     pub fn delete_unique(&mut self, index: usize, key: &Key) -> Result<bool, Errno> {
-        let Some(&(slot, _)) = self.unique(index)?.find(key) else {
-            return Ok(false);
-        };
-        self.remove(slot);
-        Ok(true)
+        let slot = self.unique(index)?.find(key);
+        slot.into_iter().for_each(|slot| self.remove(slot));
+        Ok(slot.is_some())
     }
 
     pub fn delete_scan(&mut self, index: usize, query: Query) -> Result<u64, Errno> {
-        let rows = self.scan(index, query)?;
-        Ok(self.delete_found(&rows))
+        let slots = self.slots(index, query)?;
+        Ok(self.delete_slots(&slots))
     }
 
-    /// Deletes what a scan found, before any other write.
-    pub(crate) fn delete_found(&mut self, rows: &Entries) -> u64 {
-        for &(slot, _) in rows.entries() {
-            self.remove(slot);
-        }
-        rows.len() as u64
+    /// Deletes what [`Self::slots`] found, before any other write.
+    pub(crate) fn delete_slots(&mut self, slots: &[Slot]) -> u64 {
+        slots.iter().for_each(|&slot| self.remove(slot));
+        slots.len() as u64
     }
 
     pub fn clear(&mut self) -> u64 {
-        // Locking counts all committed rows, including those already marked deleted.
-        let mut count = self.count;
-        self.changes(&mut |kind, _| count += u64::from(kind == Change::Removed));
-        // Clearing the insert table frees rows in scan order. A later insert
-        // reuses the last freed position, even in the same transaction.
-        let slots = self.visible().collect::<Vec<_>>();
-        for slot in slots {
-            self.remove(slot);
+        let count = self.count;
+        for slot in 0..self.rows.len() {
+            if self.rows[slot].value.is_some() {
+                self.remove(slot as Slot);
+            }
         }
         count
     }
 
     pub fn update(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
-        let unique = self.unique(index)?;
-        let key = (self.kind.key)(&*row, index);
-        if let Some(&(slot, _)) = unique.find(&key) {
-            return self.write(row, Some((slot, index)));
+        let kind = self.kind;
+        let slot = self.unique(index)?.find(&(kind.key)(&*row, index));
+        let slot = slot.ok_or(Errno::NO_SUCH_ROW)?;
+        let changed = (kind.changed_keys)(&**self.row(slot), &*row);
+        let taken = |(i, index): (usize, &mut Index)| {
+            index.unique && index.find(&(kind.key)(&*row, i)).is_some()
+        };
+        if chosen(&mut self.indexes, changed).any(taken) {
+            return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
-        // The engine checks other committed unique keys before reporting a missing row.
-        for (i, other) in self.indexes.iter().enumerate() {
-            if i != index
-                && other.unique
-                && let Some(&(slot, _)) = other.find(&(self.kind.key)(&*row, i))
-                && !self.inserted(slot)
-            {
-                return Err(Errno::UNIQUE_ALREADY_EXISTS);
-            }
+        // An edit via a secondary unique index can change the primary key.
+        if self.identity.is_some_and(|i| changed & 1 << i != 0) {
+            self.remove(slot);
+            return self.insert(row);
         }
-        Err(Errno::NO_SUCH_ROW)
+        // Without another key, the undo of the first edit is also the undo of this one.
+        if changed != 0 || self.rows[slot as usize].edit == CLEAN {
+            self.record(slot);
+        }
+        self.put(slot, Some(row.clone()), changed);
+        Ok(row)
     }
 
     pub fn insert(&mut self, row: AnyRow) -> Result<AnyRow, Errno> {
-        self.write(row, None)
-    }
-
-    /// `previous` is the row to replace and the index that found it.
-    fn write(&mut self, row: AnyRow, previous: Option<(Slot, usize)>) -> Result<AnyRow, Errno> {
         let kind = self.kind;
-        let (mut old, matched) = previous.unzip();
-        let mut keys = SmallVec::<[Key; 4]>::new();
-        let mut pending_conflict = false;
-        for (i, index) in self.indexes.iter().enumerate() {
-            let key = (kind.key)(&*row, i);
-            if index.unique
-                && matched != Some(i)
-                && let Some((slot, found)) = index.find(&key)
-                && Some(*slot) != old
-            {
-                if old.is_none() && (kind.same)(&**found, &*row) {
-                    return Ok(found.clone());
-                }
-                if !self.inserted(*slot) || old.is_none() {
-                    return Err(Errno::UNIQUE_ALREADY_EXISTS);
-                }
-                pending_conflict = true;
+        for (i, index) in self.indexes.iter().enumerate().filter(|(_, i)| i.unique) {
+            if let Some(slot) = index.find(&(kind.key)(&*row, i)) {
+                let found = self.row(slot);
+                let same = (kind.same)(&**found, &*row);
+                return if same {
+                    Ok(found.clone())
+                } else {
+                    Err(Errno::UNIQUE_ALREADY_EXISTS)
+                };
             }
-            keys.push(key);
-        }
-        if pending_conflict {
-            // The engine checks committed keys first. A conflict in the insert table
-            // removes and reinserts the old pending row in its index groups.
-            let slot = old.unwrap();
-            if self.inserted(slot) {
-                let layer = self.layer(slot);
-                let value = self.rows[slot].value.as_ref().unwrap();
-                for (i, index) in self
-                    .indexes
-                    .iter_mut()
-                    .enumerate()
-                    .filter(|(_, i)| !i.unique)
-                {
-                    index.replace((kind.key)(&**value, i), slot, value, layer, layer);
-                }
-            }
-            return Err(Errno::UNIQUE_ALREADY_EXISTS);
         }
         if self.identity.is_none()
             && let Some(slot) = self.exact(&*row)
         {
-            return Ok(self.rows[slot].value.clone().unwrap());
+            return Ok(self.row(slot).clone());
         }
-
-        // An edit via a secondary unique index can change the primary key.
-        if let Some(slot) = old
-            && matched != self.identity
-            && let Some(i) = self.identity
-            && keys[i] != (kind.key)(&**self.rows[slot].value.as_ref().unwrap(), i)
-        {
-            self.remove(slot);
-            old = None;
-        }
-        let slot = old
-            .or_else(|| {
-                if self.removed.is_empty() {
-                    return None;
-                }
-                self.removed.remove(&self.identity_key(&*row))
-            })
-            .or_else(|| self.free.pop())
-            .unwrap_or_else(|| {
-                self.rows.push(Row {
-                    value: None,
-                    edit: CLEAN,
-                    position: EMPTY,
-                });
-                self.rows.len() - 1
+        let slot = self.free.pop().unwrap_or_else(|| {
+            let slot = Slot::try_from(self.rows.len()).expect("a slot for each row");
+            self.rows.push(Row {
+                value: None,
+                edit: CLEAN,
             });
-        let layer = self.layer(slot);
+            slot
+        });
         self.record(slot);
-        self.tell(slot, Some(&*row));
-        let edit = &mut self.edits[self.rows[slot].edit];
-        // Locking writes the replacement before freeing the previous insert.
-        let pos = self.inserts.insert(slot);
-        if edit.pending != EMPTY {
-            self.inserts.delete(edit.pending);
-        }
-        edit.pending = if edit
-            .before
-            .as_ref()
-            .is_some_and(|before| (kind.same)(&**before, &*row))
-        {
-            self.inserts.delete(pos);
-            EMPTY
-        } else {
-            pos
-        };
-        let new = self.layer(slot);
-        if old.is_some() {
-            let entry = &mut self.rows[slot];
-            let previous = entry.value.as_ref().unwrap();
-            for (i, (index, key)) in self.indexes.iter_mut().zip(keys).enumerate() {
-                let prior = (kind.key)(&**previous, i);
-                if prior == key {
-                    index.replace(key, slot, &row, layer, new);
-                } else {
-                    self.edits[entry.edit].keys_unchanged = false;
-                    index.remove(&prior, slot, layer);
-                    index.insert(key, slot, &row, new);
-                }
-            }
-            self.rows[slot].value = Some(row.clone());
-        } else {
-            self.link(slot, row.clone(), keys.into_iter(), new);
-        }
+        self.put(slot, Some(row.clone()), self.every_index);
         Ok(row)
     }
 
-    fn deleted(rows: &[Row], edits: &[Edit]) -> impl Iterator<Item = usize> {
-        edits.iter().filter_map(move |edit| {
-            let row = &rows[edit.slot];
-            (edit.before.is_some() && (edit.pending != EMPTY || row.value.is_none()))
-                .then_some(row.position)
-        })
-    }
-
+    /// Each row that this call left as another one.
     pub fn changes(&self, send: &mut dyn FnMut(Change, &AnyRow)) {
-        let mut deleted: SmallVec<[usize; 8]> = Self::deleted(&self.rows, &self.edits).collect();
-        deleted.sort_unstable();
-        for pos in deleted {
-            let row = &self.rows[self.committed.at(pos)];
-            send(
-                Change::Removed,
-                self.edits[row.edit].before.as_ref().unwrap(),
-            );
-        }
-        let change = if self.kind.event {
+        let added = if self.kind.event {
             Change::Event
         } else {
             Change::Added
         };
-        for slot in self.inserts.rows() {
-            send(change, self.rows[slot].value.as_ref().unwrap());
+        for (i, Edit { slot, before }) in self.edits.iter().enumerate() {
+            let row = &self.rows[*slot as usize];
+            if row.edit != i as u32 {
+                continue;
+            }
+            let (before, after) = (before.as_ref(), row.value.as_ref());
+            if let (Some(before), Some(after)) = (before, after)
+                && (self.kind.same)(&**before, &**after)
+            {
+                continue;
+            }
+            before
+                .into_iter()
+                .for_each(|row| send(Change::Removed, row));
+            after.into_iter().for_each(|row| send(added, row));
         }
     }
 
@@ -479,66 +366,35 @@ impl Relation {
         (if self.kind.event { 0 } else { self.count }, added, removed)
     }
 
+    /// Must not allocate for a commit, because the engine has committed then.
     pub(super) fn finish(&mut self, commit: bool) {
-        if self.kind.event {
-            for index in &mut self.indexes {
-                index.clear();
-            }
-            self.count = 0;
-            self.rows.clear();
-            self.edits.clear();
+        if !commit {
             self.revision = self.revision.wrapping_add(1);
+            while let Some(edit) = self.edits.pop() {
+                self.put_back(edit);
+            }
+        } else if self.kind.event {
+            self.revision = self.revision.wrapping_add(1);
+            self.indexes.iter_mut().for_each(Index::clear);
+            self.rows.clear();
+            self.free.clear();
+            self.count = 0;
         } else {
-            for index in &mut self.indexes {
-                index.finish(commit);
-            }
-            if commit {
-                self.committed
-                    .delete_all(Self::deleted(&self.rows, &self.edits));
-                for slot in self.inserts.rows() {
-                    self.rows[slot].position = self.committed.insert(slot);
-                }
-            } else {
-                // Remove all replacements first. Two rows may have traded unique keys.
-                for i in 0..self.edits.len() {
-                    let slot = self.edits[i].slot;
-                    let before = self.edits[i].before.as_deref();
-                    if before.is_some() || self.rows[slot].value.is_some() {
-                        self.tell(slot, before);
-                    }
-                    if !self.edits[i].keys_unchanged && self.rows[slot].value.is_some() {
-                        self.unlink(slot, Layer::Undo);
-                    }
-                }
-                self.revision = self.revision.wrapping_add(1);
-            }
-            while let Some(Edit { slot, before, .. }) = self.edits.pop() {
-                self.rows[slot].edit = CLEAN;
-                if !commit && let Some(row) = before {
-                    if self.rows[slot].value.is_some() {
-                        for (i, index) in self.indexes.iter_mut().enumerate() {
-                            index.replace(
-                                (self.kind.key)(&*row, i),
-                                slot,
-                                &row,
-                                Layer::Undo,
-                                Layer::Undo,
-                            );
-                        }
-                        self.rows[slot].value = Some(row);
-                    } else {
-                        let kind = self.kind;
-                        let keys = (0..self.indexes.len()).map(|i| (kind.key)(&*row, i));
-                        self.link(slot, row.clone(), keys, Layer::Undo);
-                    }
-                }
-                if self.rows[slot].value.is_none() {
-                    self.free.push(slot);
-                }
+            for edit in &self.edits {
+                self.rows[edit.slot as usize].edit = CLEAN;
             }
         }
-        self.inserts.clear();
-        self.removed.clear();
+        self.edits.clear();
+        self.places.clear();
         self.touched = false;
     }
+}
+
+/// The indexes with a bit in `chosen`.
+fn chosen(
+    indexes: &mut [Index],
+    chosen: u32,
+) -> impl DoubleEndedIterator<Item = (usize, &mut Index)> {
+    let indexes = indexes.iter_mut().enumerate();
+    indexes.filter(move |(i, _)| chosen & 1 << i != 0)
 }
