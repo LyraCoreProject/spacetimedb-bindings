@@ -28,6 +28,7 @@ pub use sys::raw::{BytesSink, BytesSource};
 use crate::http::{self, HandlerContext};
 use crate::{ProcedureContext, ProcedureResult};
 
+pub mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod registry;
 
