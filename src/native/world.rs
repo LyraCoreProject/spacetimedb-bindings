@@ -36,8 +36,8 @@ pub(super) struct World {
     pub store: Store,
     /// No less than what the tables hold.
     pub held_bytes: usize,
-    /// The outside writes that `store.empty` knows.
-    empty_at: u64,
+    /// The outside writes at the start of this call. They happen only between calls.
+    pub outside: u64,
     edited: Vec<usize>,
     /// The number of [`watchers`] under which the tables have their watchers.
     watchers: u64,
@@ -71,10 +71,6 @@ pub fn drop_watchers() {
 /// Moves every table revision. For a write that this Module did not make and that nobody names.
 pub fn outside_write() {
     OUTSIDE_WRITES.set(OUTSIDE_WRITES.get() + 1);
-}
-
-pub(super) fn outside_writes() -> u64 {
-    OUTSIDE_WRITES.get()
 }
 
 /// Grows at the end of each call, when it committed and when it was undone.
@@ -172,21 +168,12 @@ fn status(err: Errno) -> abi::Status {
 impl World {
     pub fn revision(&self, slot: usize) -> u64 {
         let bound = &self.tables[slot];
-        outside_writes()
+        self.outside
             + if bound.live {
                 self.store.table(slot).revision()
             } else {
                 bound.edits
             }
-    }
-
-    #[inline]
-    pub fn known_empty(&mut self, slot: usize) -> bool {
-        if self.empty_at != outside_writes() {
-            self.empty_at = outside_writes();
-            self.store.empty.fill(false);
-        }
-        self.store.empty[slot]
     }
 
     /// Whether this call wrote to a saved table.
@@ -332,7 +319,7 @@ impl Module for World {
             slots,
             store,
             held_bytes: 0,
-            empty_at: outside_writes(),
+            outside: OUTSIDE_WRITES.get(),
             edited: Vec::new(),
             watchers: 0,
             identity: Identity::from_byte_array(identity),
@@ -353,6 +340,10 @@ impl Module for World {
         reducer.module_identity = self.identity;
         let jwt = (!ctx.claims.is_empty()).then(|| String::from_utf8(ctx.claims.to_vec()).expect("Host JWT"));
         reducer.sender_auth = AuthCtx::new(sender == self.identity, move || jwt.map(JwtClaims::new));
+        if self.outside != OUTSIDE_WRITES.get() {
+            self.outside = OUTSIDE_WRITES.get();
+            self.store.empty.fill(false);
+        }
         let mut active = Active { world: self, ctx };
         active.enter(|| Registry::load().unwrap().call(id as usize, &reducer, args))?;
         Ok(None)
