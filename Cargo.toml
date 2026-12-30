@@ -119,6 +119,11 @@ features = [
     "filters",
 ]
 
+[dev-dependencies.spacetimedb-lib]
+version = "=2.14.0"
+default-features = false
+features = ["serde", "test"]
+
 [dev-dependencies.trybuild]
 version = "1"
 
@@ -151,6 +156,10 @@ version = "0.6"
 [[test]]
 name = "held"
 path = "tests/held.rs"
+
+[[test]]
+name = "watchers"
+path = "tests/watchers.rs"
 
 [[test]]
 name = "registry"
@@ -186,7 +195,3 @@ path = "abi"
 [[test]]
 name = "fields"
 path = "tests/fields.rs"
-
-[dev-dependencies.spacetimedb-lib]
-version = "=2.14.0"
-features = ["serde"]

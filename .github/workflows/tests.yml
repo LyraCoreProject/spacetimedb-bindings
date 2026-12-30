@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, "ci/**"]
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.1
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      # The test_utils test needs crates of the engine that compile only with the engine's lock file.
+      - name: Build the tests
+        run: cargo test --no-run
+      # deps and ui compare with the workspace and the compiler of SpacetimeDB.
+      - name: Run the tests
+        run: cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test fields --test 'registry*'
+      - name: Build the sample rules
+        if: ${{ !cancelled() }}
+        working-directory: tests/native-module
+        run: cargo build --lib --examples
