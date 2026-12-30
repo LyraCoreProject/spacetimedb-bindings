@@ -122,7 +122,7 @@ features = [
 [dev-dependencies.spacetimedb-lib]
 version = "=2.14.0"
 default-features = false
-features = ["test"]
+features = ["serde", "test"]
 
 [dev-dependencies.trybuild]
 version = "1"
@@ -158,6 +158,10 @@ name = "held"
 path = "tests/held.rs"
 
 [[test]]
+name = "watchers"
+path = "tests/watchers.rs"
+
+[[test]]
 name = "registry"
 path = "tests/registry.rs"
 
@@ -187,3 +191,7 @@ path = "tests/registry/view.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.lyracore-rules-abi]
 path = "abi"
+
+[[test]]
+name = "fields"
+path = "tests/fields.rs"

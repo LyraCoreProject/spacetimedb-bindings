@@ -313,19 +313,34 @@ fn snapshot(store: &Store) -> Vec<Vec<Row>> {
         .collect()
 }
 
-thread_local!(static NAMED: std::cell::RefCell<Vec<Row>> = const { std::cell::RefCell::new(Vec::new()) });
+thread_local!(static COPIES: std::cell::RefCell<[Vec<Row>; 2]> = const { std::cell::RefCell::new([Vec::new(), Vec::new()]) });
 
-/// `watch` must have named each row that came or went since `before`. Returns the rows of now.
-fn all_named(store: &Store, before: &[Row], what: &str) -> Vec<Row> {
-    let table = Typed(store.table(0));
-    let now: Vec<Row> = table.iter().map(|r| (*r).clone()).collect();
-    let named = NAMED.take();
-    for (rows, others) in [(before, &now[..]), (&now, before)] {
-        for row in rows.iter().filter(|row| !others.contains(row)) {
-            assert!(named.contains(row), "{what} did not name {row:?}");
+/// Keeps a copy of the table from what a watcher gets.
+fn follow(copy: usize, before: Option<&Row>, after: Option<&Row>) {
+    COPIES.with_borrow_mut(|copies| {
+        let copy = &mut copies[copy];
+        let at = before.map(|row| copy.iter().position(|r| r == row).expect("no such row before"));
+        match (at, after) {
+            (Some(at), Some(row)) => {
+                assert_eq!(copy[at].guid, row.guid, "the key of a row changed");
+                copy[at] = row.clone();
+            }
+            (Some(at), None) => drop(copy.swap_remove(at)),
+            (None, Some(row)) => copy.push(row.clone()),
+            (None, None) => panic!("a watcher got no row"),
         }
-    }
-    now
+    })
+}
+
+fn followed(store: &Store, what: &str) {
+    let mut now: Vec<Row> = Typed(store.table(0)).iter().map(|r| (*r).clone()).collect();
+    now.sort_by_key(|row| row.guid);
+    COPIES.with_borrow_mut(|copies| {
+        for copy in copies {
+            copy.sort_by_key(|row| row.guid);
+            assert_eq!(*copy, now, "the copy after {what}");
+        }
+    });
 }
 
 fn main() {
@@ -360,8 +375,9 @@ fn main() {
     let mut store = Store::default();
     store.mount(0, Kind::of::<Rows>());
     store.mount(1, Kind::of::<Events>());
-    store.watch(0, Box::new(|row| NAMED.with_borrow_mut(|rows| rows.push(typed_ref::<Row>(row).clone()))));
-    let mut rows = Vec::new();
+    for copy in 0..2 {
+        store.watch(0, Box::new(move |before, after| follow(copy, before.map(typed_ref), after.map(typed_ref))));
+    }
     let seeds = std::env::args()
         .nth(1)
         .map_or(2048, |n| n.parse::<u64>().unwrap());
@@ -373,7 +389,7 @@ fn main() {
             verify(&tx, &store, ids);
             for _ in 0..24 {
                 step(&db, &mut tx, ids, &mut store, &mut rng);
-                rows = all_named(&store, &rows, "a write");
+                followed(&store, "a write");
                 verify(&tx, &store, ids);
             }
             if call == 1 || call == 2 {
@@ -388,7 +404,7 @@ fn main() {
                 store.undo();
                 store.undo();
                 assert_eq!(before, snapshot(&store), "undo at seed {seed}");
-                rows = all_named(&store, &rows, "an undo");
+                followed(&store, "an undo");
             } else {
                 let (_, delta, _, _) = db.commit_mut_tx(tx).unwrap().unwrap();
                 for (id, table) in [(0, table), (1, events)] {

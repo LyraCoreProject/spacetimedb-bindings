@@ -131,14 +131,16 @@ pub fn writes() -> u64 {
     with(|a| a.world.store.revision() + a.world.tables.iter().map(|bound| bound.edits).sum::<u64>())
 }
 
-pub fn on_change<T: Table>(changed: fn(Option<&T::Row>)) {
+pub fn on_write<T: Table>(changed: impl Fn(Option<&T::Row>, Option<&T::Row>) + 'static) {
     with(|a| {
         let bound = &mut a.world.tables[T::slot()];
         if bound.live {
-            let changed = Box::new(move |row: &dyn Any| changed(Some(typed_ref(row))));
-            a.world.store.watch(T::slot(), changed);
+            let typed = move |before: Option<&dyn Any>, after: Option<&dyn Any>| {
+                changed(before.map(typed_ref), after.map(typed_ref));
+            };
+            a.world.store.watch(T::slot(), Box::new(typed));
         } else {
-            bound.watch = Some(Box::new(move || changed(None)));
+            bound.watch.push(Box::new(move || changed(None, None)));
         }
     })
 }

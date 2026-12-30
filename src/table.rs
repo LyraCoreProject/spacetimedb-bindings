@@ -362,14 +362,35 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
         None
     }
 
-    /// From now on `changed` gets each row of a live table before and after a write, and again when
-    /// the write is undone. A saved table names no rows: it passes `None` for each write and at the
-    /// end of a call that wrote. `changed` must not use a table. A second call replaces the first.
+    /// From now on `changed` gets each write to a live table: the row before and the row after, with
+    /// the same key. The first is `None` for a new row and the second for a deleted one. A write that
+    /// is undone comes as one more write, back to the old row. A saved table names no rows: it passes
+    /// `None` twice for each write and at the end of a call that wrote. `changed` must not use a
+    /// table. Each call of `on_write` adds a watcher, so call it once for each number of
+    /// [`native::watchers`].
     /// `false` where the Module cannot know of every write. [`native::outside_write`] calls nothing.
+    fn on_write(&self, changed: fn(Option<&Self::Row>, Option<&Self::Row>)) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.__backend(), TableHandleBackend::Host) {
+            handles::on_write::<Self>(changed);
+            return true;
+        }
+        let _ = changed;
+        false
+    }
+
+    /// [`Self::on_write`] for a watcher that only asks which rows are not what they were.
     fn on_change(&self, changed: fn(Option<&Self::Row>)) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            handles::on_change::<Self>(changed);
+            handles::on_write::<Self>(move |before: Option<&Self::Row>, after: Option<&Self::Row>| {
+                if before.is_none() && after.is_none() {
+                    changed(None);
+                }
+                for row in before.into_iter().chain(after) {
+                    changed(Some(row));
+                }
+            });
             return true;
         }
         let _ = changed;
