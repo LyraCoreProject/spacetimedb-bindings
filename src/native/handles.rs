@@ -78,10 +78,10 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
         } else {
             let count = a.edit(slot, abi::CLEAR, Scan::All, &[]).map(|r| r.0).map_err(errno);
             let bound = &mut a.world.tables[slot];
-            bound.tell(None, None);
             if let Some(held) = &mut bound.held {
                 held.clear(true);
             }
+            bound.tell(None, None);
             count
         }
     })

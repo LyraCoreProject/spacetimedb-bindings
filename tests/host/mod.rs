@@ -89,14 +89,20 @@ impl World {
     }
 
     pub fn call(&self, reducer: &str, id: u32) {
-        self.run(reducer, id);
+        assert_eq!(self.run(reducer, id), abi::OK);
         assert_eq!(unsafe { (RULES.finish)(self.0) }, abi::OK);
     }
 
     /// The Host undoes the call, as when it cannot commit.
     #[allow(dead_code)]
     pub fn call_and_undo(&self, reducer: &str, id: u32) {
-        self.run(reducer, id);
+        assert_eq!(self.run(reducer, id), abi::OK);
+        assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
+    }
+
+    #[allow(dead_code)]
+    pub fn call_that_traps(&self, reducer: &str, id: u32) {
+        assert_eq!(self.run(reducer, id), abi::FAILURE);
         assert_eq!(unsafe { (RULES.undo)(self.0) }, abi::OK);
     }
 
@@ -110,7 +116,7 @@ impl World {
         assert_eq!(unsafe { lyracore_outside_write_v1(self.0, table) }, abi::OK);
     }
 
-    fn run(&self, reducer: &str, id: u32) {
+    fn run(&self, reducer: &str, id: u32) -> abi::Status {
         let mut reducers = Registry::load().unwrap().schema().reducers().unwrap().iter();
         let reducer = reducers.position(|known| known.source_name.as_ref() == reducer);
         let call = abi::Call {
@@ -120,7 +126,7 @@ impl World {
             claims: [].as_slice().into(),
             host: &HOST,
         };
-        assert_eq!(unsafe { (RULES.call)(self.0, &call, NO_RESULT) }, abi::OK);
+        unsafe { (RULES.call)(self.0, &call, NO_RESULT) }
     }
 }
 

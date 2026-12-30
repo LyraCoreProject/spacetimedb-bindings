@@ -6,6 +6,7 @@ mod row;
 
 pub use index::Entries;
 pub use key::{Key, Query};
+pub(super) use relation::tell;
 pub use relation::{Relation, Watcher};
 pub use row::{AnyRow, Kind, Next, typed, typed_ref};
 use std::any::TypeId;

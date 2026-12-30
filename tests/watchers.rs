@@ -24,6 +24,7 @@ struct Note {
 
 thread_local! {
     static WATCHES: Cell<u64> = const { Cell::new(0) };
+    static TRAP: Cell<bool> = const { Cell::new(false) };
     static MARKS: RefCell<Vec<(Option<u32>, Option<u32>)>> = RefCell::default();
     static NOTES: RefCell<Vec<(Option<String>, Option<String>)>> = RefCell::default();
 }
@@ -39,6 +40,14 @@ fn watch(ctx: &ReducerContext) {
             let end = |note: &Note| note.text.trim_start_matches('x').to_string();
             NOTES.with_borrow_mut(|notes| notes.push((before.map(end), after.map(end))));
         });
+        ctx.db.volatile_mark().on_write(|_, _| trap_if_asked());
+        ctx.db.note().on_write(|_, _| trap_if_asked());
+    }
+}
+
+fn trap_if_asked() {
+    if TRAP.get() {
+        spacetimedb::trap("a watcher ends the call");
     }
 }
 
@@ -155,6 +164,21 @@ fn a_patch_drops_the_old_watchers_and_the_rules_register_again() {
     native::drop_watchers();
     assert_eq!(heard(&world, "only_write"), (vec![], 0));
     assert_eq!(heard(&world, "watch_and_write"), (vec![(Some(1), Some(2))], 1));
+}
+
+/// The watchers before it heard of a write that the undo may not name.
+#[test]
+fn a_call_that_ends_inside_a_watcher_drops_them_all() {
+    let world = World::open();
+    heard(&world, "watch_and_write");
+    for (reducer, id, count) in [("only_write", 2, 0), ("update_note", 1, 2)] {
+        TRAP.set(true);
+        world.call_that_traps(reducer, id);
+        TRAP.set(false);
+        assert_eq!(heard(&world, "only_write"), (vec![], 0), "after {reducer}");
+        let write = (Some(count + 1), Some(count + 2));
+        assert_eq!(heard(&world, "watch_and_write"), (vec![write], 1));
+    }
 }
 
 #[test]
