@@ -7,9 +7,36 @@ use super::world::{Active, Bound, outside_writes};
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::cell::Cell;
+use std::ops::Deref;
 use std::rc::Rc;
 
-pub type Answer = Rc<[AnyRow]>;
+/// The rows of one lookup. A single row, the common case, needs no list.
+#[derive(Clone)]
+pub enum Answer {
+    One(AnyRow),
+    Rows(Rc<[AnyRow]>),
+}
+
+impl From<Vec<AnyRow>> for Answer {
+    fn from(mut rows: Vec<AnyRow>) -> Self {
+        match rows.len() {
+            1 => Self::One(rows.remove(0)),
+            _ => Self::Rows(rows.into()),
+        }
+    }
+}
+
+impl Deref for Answer {
+    type Target = [AnyRow];
+
+    #[inline]
+    fn deref(&self) -> &[AnyRow] {
+        match self {
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Rows(rows) => rows,
+        }
+    }
+}
 
 /// Bounds the memory of all tables together.
 const BYTES: usize = 64 << 20;
@@ -30,31 +57,63 @@ extern "C" fn lyracore_limit_drops_v1() -> u64 {
     LIMIT_DROPS.take()
 }
 
-type AnswerKey = (usize, Key);
+/// The position of an index and a key in it.
+pub enum AnswerKey {
+    Number((usize, u64)),
+    Other((usize, Key)),
+}
 
-/// Answers, and the memory of each one and of all.
+impl AnswerKey {
+    pub fn new(index: usize, key: Key) -> Self {
+        match key.number() {
+            Some(number) => Self::Number((index, number)),
+            None => Self::Other((index, key)),
+        }
+    }
+}
+
+/// Answers, and the memory of each one and of all. Most keys are a number, and a map with small keys
+/// takes fewer cache lines for each lookup.
 #[derive(Default)]
 struct Kept {
-    rows: FxHashMap<AnswerKey, (Answer, usize)>,
+    numbers: FxHashMap<(usize, u64), (Answer, usize)>,
+    others: FxHashMap<(usize, Key), (Answer, usize)>,
     bytes: usize,
 }
 
 impl Kept {
+    fn get(&self, key: &AnswerKey) -> Option<&Answer> {
+        let found = match key {
+            AnswerKey::Number(key) => self.numbers.get(key),
+            AnswerKey::Other(key) => self.others.get(key),
+        };
+        found.map(|(rows, _)| rows)
+    }
+
     fn insert(&mut self, key: AnswerKey, rows: Answer, bytes: usize) {
         self.bytes += bytes;
-        if let Some((_, old)) = self.rows.insert(key, (rows, bytes)) {
-            self.bytes -= old;
-        }
+        let old = match key {
+            AnswerKey::Number(key) => self.numbers.insert(key, (rows, bytes)),
+            AnswerKey::Other(key) => self.others.insert(key, (rows, bytes)),
+        };
+        self.bytes -= old.map_or(0, |(_, bytes)| bytes);
     }
 
     fn remove(&mut self, key: &AnswerKey) {
-        if let Some((_, bytes)) = self.rows.remove(key) {
-            self.bytes -= bytes;
-        }
+        let old = match key {
+            AnswerKey::Number(key) => self.numbers.remove(key),
+            AnswerKey::Other(key) => self.others.remove(key),
+        };
+        self.bytes -= old.map_or(0, |(_, bytes)| bytes);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.numbers.is_empty() && self.others.is_empty()
     }
 
     fn clear(&mut self) {
-        self.rows.clear();
+        self.numbers.clear();
+        self.others.clear();
         self.bytes = 0;
     }
 }
@@ -126,8 +185,7 @@ fn make_room(tables: &mut [Bound]) -> usize {
 pub fn answer(
     a: &mut Active<'_>,
     slot: usize,
-    index: usize,
-    key: Key,
+    key: AnswerKey,
     read: &dyn Fn(&Active<'_>) -> (Vec<AnyRow>, usize),
 ) -> Answer {
     let kind = a.world.tables[slot].kind;
@@ -141,8 +199,7 @@ pub fn answer(
         held.outside = outside_writes();
         held.kept.clear();
     }
-    let key = (index, key);
-    if let Some((rows, _)) = held.kept.rows.get(&key).cloned() {
+    if let Some(rows) = held.kept.get(&key).cloned() {
         #[cfg(debug_assertions)]
         {
             let bytes = |rows: &[AnyRow]| rows.iter().map(|row| kind.bytes(&**row)).collect::<Vec<_>>();
@@ -178,11 +235,11 @@ pub fn changed(a: &mut Active<'_>, slot: usize, row: &dyn Any) {
     let Some(held) = &mut bound.held else {
         return;
     };
-    if held.clear_at_end && held.kept.rows.is_empty() {
+    if held.clear_at_end && held.kept.is_empty() {
         return;
     }
     let kind = bound.kind;
-    held.change((0..kind.indexes.len()).map(|index| (index, (kind.key)(row, index))));
+    held.change((0..kind.indexes.len()).map(|index| AnswerKey::new(index, (kind.key)(row, index))));
 }
 
 #[cfg(test)]
@@ -190,11 +247,11 @@ mod tests {
     use super::*;
 
     fn key(n: u8) -> AnswerKey {
-        (0, Key::from(&n))
+        AnswerKey::new(0, Key::from(&n))
     }
 
     fn read(held: &mut Answers, n: u8) {
-        held.kept.insert(key(n), [Rc::new(n) as AnyRow].into(), 100 + usize::from(n));
+        held.kept.insert(key(n), Answer::One(Rc::new(n)), 100 + usize::from(n));
     }
 
     #[test]

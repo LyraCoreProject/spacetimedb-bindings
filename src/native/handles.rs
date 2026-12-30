@@ -1,6 +1,6 @@
 //! What the table handles ask of the live and the saved tables. The generic functions only add the
 //! type of the rows: one copy of the work serves every table.
-use super::held::{self, Answer};
+use super::held::{self, Answer, AnswerKey};
 use super::live::{AnyRow, Entries, Key, Query, typed, typed_ref};
 use super::world::{Active, Bound, with};
 use super::{Row, Scan, abi};
@@ -165,10 +165,16 @@ fn saved(a: &Active<'_>, bound: &Bound, scan: Scan<'_>) -> Vec<AnyRow> {
         .expect("saved table scan failed")
 }
 
-/// Rows of a saved table with this key in full.
-fn point(a: &mut Active<'_>, slot: usize, index: usize, key: Key, bytes: &[u8]) -> Answer {
+/// Rows of a saved table with this key in full. The engine takes the key as `bytes`.
+fn point(
+    a: &mut Active<'_>,
+    slot: usize,
+    index: usize,
+    key: AnswerKey,
+    bytes: &dyn Fn() -> IterBuf,
+) -> Answer {
     let read = std::cell::Cell::new(false);
-    let rows = held::answer(a, slot, index, key, &|a| {
+    let rows = held::answer(a, slot, key, &|a| {
         read.set(true);
         let bound = &a.world.tables[slot];
         let index = bound.indexes[index].id;
@@ -179,7 +185,7 @@ fn point(a: &mut Active<'_>, slot: usize, index: usize, key: Key, bytes: &[u8]) 
             }
             (bound.kind.saved)(row)
         };
-        let scan = Scan::Point { index, key: bytes };
+        let scan = Scan::Point { index, key: &bytes() };
         let rows = a.ctx.scan(bound.id, scan, bound.kind.page, decode);
         (rows.expect("saved table lookup failed"), size.get())
     });
@@ -201,7 +207,7 @@ pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T:
     find_row(T::slot(), index, number.flatten(), &|| Key::from(key), &bytes).map(typed)
 }
 
-/// Most keys are a `number`, which goes in registers. Only a saved table needs the bytes.
+/// Most keys are a `number`, which goes in registers. Only a read of the engine needs the bytes.
 fn find_row(
     slot: usize,
     index: usize,
@@ -214,7 +220,11 @@ fn find_row(
             return None;
         }
         if !a.world.tables[slot].live {
-            return point(a, slot, index, key(), &bytes()).first().cloned();
+            let key = match number {
+                Some(number) => AnswerKey::Number((index, number)),
+                None => AnswerKey::new(index, key()),
+            };
+            return point(a, slot, index, key, bytes).first().cloned();
         }
         let table = a.world.store.table(slot);
         let row = match number {
@@ -289,7 +299,12 @@ fn scan_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> Found {
         let Query::Point(point_key) = query else {
             unreachable!("a point scan")
         };
-        Found::Held(point(a, slot, n, point_key, key), 0)
+        let bytes = || {
+            let mut bytes = IterBuf::take();
+            bytes.extend_from_slice(key);
+            bytes
+        };
+        Found::Held(point(a, slot, n, AnswerKey::new(n, point_key), &bytes), 0)
     })
 }
 
@@ -370,8 +385,8 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
                 let index = bound.indexes[n].id;
                 if held::any(a, slot) {
                     let key = (kind.key)(own, n);
-                    let key_bytes = IterBuf::serialize(&key.scalar()).unwrap();
-                    for old in &*point(a, slot, n, key, &key_bytes) {
+                    let bytes = || IterBuf::serialize(&key.scalar()).unwrap();
+                    for old in &*point(a, slot, n, AnswerKey::new(n, key.clone()), &bytes) {
                         held::changed(a, slot, &**old);
                     }
                 }
