@@ -1061,6 +1061,13 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
         .map(|index| index.validate(&table_name, &columns))
         .collect::<syn::Result<Vec<_>>>()?;
 
+    if indices.len() > 32 {
+        return Err(syn::Error::new(
+            original_struct_ident.span(),
+            "a table can have at most 32 indexes, with those of its unique columns",
+        ));
+    }
+
     // Order unique accessors before index accessors.
     indices.sort_by_key(|index| !index.is_unique);
 

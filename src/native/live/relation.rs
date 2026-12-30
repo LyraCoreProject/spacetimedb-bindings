@@ -5,6 +5,7 @@ use crate::Errno;
 use crate::table::IndexAlgo;
 use smallvec::SmallVec;
 use std::any::Any;
+use std::rc::Rc;
 
 const CLEAN: u32 = u32::MAX;
 
@@ -25,8 +26,9 @@ pub type Rows = smallvec::IntoIter<[AnyRow; 4]>;
 /// Gets the row before and after a write. See [`crate::Table::on_write`].
 pub type Watcher = Box<dyn Fn(Option<&dyn Any>, Option<&dyn Any>)>;
 
-/// The rows of one table. A row that stays in the table keeps its place in every scan, unless an index
-/// gives it another key.
+/// The rows of one table. An update keeps the place of its row in every scan, unless an indexed field
+/// changes. A delete or an insert can also move other rows. An event table has the order of the engine,
+/// in which an update moves the row.
 pub struct Relation {
     pub(super) kind: &'static Kind,
     pub(super) touched: bool,
@@ -73,7 +75,6 @@ impl Relation {
             .iter()
             .map(|&desc| Index::new(desc, kind.unique))
             .collect();
-        assert!(indexes.len() <= 32, "a bit for each index");
         let identity = kind
             .primary_key
             .and_then(|pk| {
@@ -266,8 +267,9 @@ impl Relation {
         slots.len() as u64
     }
 
+    /// Gives the count of the engine, with the committed rows that this call took away before.
     pub fn clear(&mut self) -> u64 {
-        let count = self.count;
+        let count = self.count + self.changed().2;
         for slot in 0..self.rows.len() {
             if self.rows[slot].value.is_some() {
                 self.remove(slot as Slot);
@@ -279,13 +281,19 @@ impl Relation {
     pub fn update(&mut self, index: usize, row: AnyRow) -> Result<AnyRow, Errno> {
         let kind = self.kind;
         let slot = self.unique(index)?.find(&(kind.key)(&*row, index));
-        let slot = slot.ok_or(Errno::NO_SUCH_ROW)?;
+        let slot = slot.ok_or_else(|| self.nothing_to_update(&*row))?;
         let changed = (kind.changed_keys)(&**self.row(slot), &*row);
         let taken = |(i, index): (usize, &mut Index)| {
-            index.unique && index.find(&(kind.key)(&*row, i)).is_some()
+            index.unique && index.find(&(kind.key)(&*row, i)).is_some_and(|other| other != slot)
         };
         if chosen(&mut self.indexes, changed).any(taken) {
+            if kind.event {
+                self.link_again(slot);
+            }
             return Err(Errno::UNIQUE_ALREADY_EXISTS);
+        }
+        if kind.event {
+            return Ok(self.update_event(slot, row));
         }
         // An edit via a secondary unique index can change the primary key.
         if self.identity.is_some_and(|i| changed & 1 << i != 0) {
@@ -298,6 +306,45 @@ impl Relation {
         }
         self.put(slot, Some(row.clone()), changed);
         Ok(row)
+    }
+
+    /// As in the engine, an event leaves its place after its new form took one.
+    #[cold]
+    fn update_event(&mut self, slot: Slot, row: AnyRow) -> AnyRow {
+        let place = self.place();
+        self.remove(slot);
+        self.add(place, row)
+    }
+
+    /// A failed update of the engine moves the event to the end of its index groups.
+    #[cold]
+    fn link_again(&mut self, slot: Slot) {
+        let row = self.row(slot).clone();
+        for (i, index) in self.indexes.iter_mut().enumerate().filter(|(_, i)| !i.unique) {
+            let key = (self.kind.key)(&*row, i);
+            index.unlink(&key, slot);
+            index.link(key, slot);
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The engine first looks for another key that a row of an earlier call has.
+    #[cold]
+    fn nothing_to_update(&self, row: &dyn Any) -> Errno {
+        let indexes = self.indexes.iter().enumerate();
+        let taken = indexes.filter(|(_, index)| index.unique);
+        let taken = taken.filter_map(|(i, index)| index.find(&(self.kind.key)(row, i)));
+        let mut taken: SmallVec<[_; 4]> = taken.map(|slot| self.row(slot)).collect();
+        self.changes(&mut |change, new| {
+            if change != Change::Removed {
+                taken.retain(|row| !Rc::ptr_eq(row, new));
+            }
+        });
+        if taken.is_empty() {
+            Errno::NO_SUCH_ROW
+        } else {
+            Errno::UNIQUE_ALREADY_EXISTS
+        }
     }
 
     pub fn insert(&mut self, row: AnyRow) -> Result<AnyRow, Errno> {
@@ -318,17 +365,25 @@ impl Relation {
         {
             return Ok(self.row(slot).clone());
         }
-        let slot = self.free.pop().unwrap_or_else(|| {
+        let slot = self.place();
+        Ok(self.add(slot, row))
+    }
+
+    fn place(&mut self) -> Slot {
+        self.free.pop().unwrap_or_else(|| {
             let slot = Slot::try_from(self.rows.len()).expect("a slot for each row");
             self.rows.push(Row {
                 value: None,
                 edit: CLEAN,
             });
             slot
-        });
+        })
+    }
+
+    fn add(&mut self, slot: Slot, row: AnyRow) -> AnyRow {
         self.record(slot);
         self.put(slot, Some(row.clone()), self.every_index);
-        Ok(row)
+        row
     }
 
     /// The slot that still has this row, which `slot` had before the call.
@@ -383,17 +438,18 @@ impl Relation {
 
     /// Must not allocate for a commit, because the engine has committed then.
     pub(super) fn finish(&mut self, commit: bool) {
-        if !commit {
-            self.revision = self.revision.wrapping_add(1);
-            while let Some(edit) = self.edits.pop() {
-                self.put_back(edit);
-            }
-        } else if self.kind.event {
+        if self.kind.event {
+            // No row was here before the call. No watcher hears that they leave.
             self.revision = self.revision.wrapping_add(1);
             self.indexes.iter_mut().for_each(Index::clear);
             self.rows.clear();
             self.free.clear();
             self.count = 0;
+        } else if !commit {
+            self.revision = self.revision.wrapping_add(1);
+            while let Some(edit) = self.edits.pop() {
+                self.put_back(edit);
+            }
         } else {
             for edit in &self.edits {
                 self.rows[edit.slot as usize].edit = CLEAN;

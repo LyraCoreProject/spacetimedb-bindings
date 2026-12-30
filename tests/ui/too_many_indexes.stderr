@@ -1,0 +1,5 @@
+error: a table can have at most 32 indexes, with those of its unique columns
+ --> tests/ui/too_many_indexes.rs:2:12
+  |
+2 | pub struct TooMany {
+  |            ^^^^^^^

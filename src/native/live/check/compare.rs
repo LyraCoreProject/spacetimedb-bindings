@@ -86,21 +86,29 @@ fn rows(rows: impl Iterator<Item = std::rc::Rc<Row>>) -> Vec<Row> {
     sorted(rows.map(|row| (*row).clone()))
 }
 
+/// The order of events is the order in which clients get them.
+fn in_order(event: bool, rows: Vec<Row>) -> Vec<Row> {
+    if event { rows } else { sorted(rows) }
+}
+
 fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
-    let live = Typed(store.table(0));
+    let live = Typed(store.table(ids.slot));
     assert_eq!(tx.table_row_count(ids.table).unwrap(), live.0.count());
-    assert_eq!(store.count(0).unwrap(), live.0.count());
-    let expected = sorted(tx.iter(ids.table).unwrap().map(read));
-    assert_eq!(expected, rows(live.iter()));
+    assert_eq!(store.count(ids.slot).unwrap(), live.0.count());
+    let expected = in_order(ids.event, tx.iter(ids.table).unwrap().map(read).collect());
+    let actual = live.iter().map(|row| (*row).clone()).collect();
+    assert_eq!(expected, in_order(ids.event, actual));
     let positions = expected
         .iter()
         .map(|r| (r.area, r.cell))
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(store.distinct(0, 2).unwrap(), positions.len() as u64);
+    assert_eq!(store.distinct(ids.slot, 2).unwrap(), positions.len() as u64);
     for area in 0..3u8 {
         let expected = tx.index_scan_point(ids.area, &[area]).unwrap().2.map(read);
         let actual = live.scan(3, Query::Point(Key::from(&area))).unwrap();
-        assert_eq!(sorted(expected), rows(actual));
+        let actual = actual.map(|row| (*row).clone()).collect();
+        let expected = in_order(ids.event, expected.collect());
+        assert_eq!(expected, in_order(ids.event, actual));
     }
     for row in expected {
         assert_eq!(*live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
@@ -109,13 +117,6 @@ fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
             row
         );
     }
-    assert_eq!(tx.table_row_count(ids.events).unwrap(), store.count(1).unwrap());
-    assert!(
-        tx.iter(ids.events)
-            .unwrap()
-            .map(read)
-            .eq(Typed(store.table(1)).iter().map(|r| (*r).clone()))
-    );
 }
 
 fn range<'a>(
@@ -138,9 +139,11 @@ fn range<'a>(
 
 #[derive(Clone, Copy)]
 struct Ids {
+    slot: usize,
+    event: bool,
     table: TableId,
-    events: TableId,
     guid: IndexId,
+    alias: IndexId,
     position: IndexId,
     area: IndexId,
 }
@@ -167,18 +170,8 @@ impl Random {
 
 fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut Random) {
     let mut row = rng.row();
-    let op = rng.draw(16);
-    if op == 15 {
-        let arg = bsatn::to_vec(&row).unwrap();
-        let engine = db
-            .insert_mut_tx(tx, ids.events, &arg)
-            .map(|(_, r, _)| read(r))
-            .map_err(error);
-        let native = Typed(store.table_mut(1)).insert(row, &mut explicit);
-        assert_eq!(engine.as_ref(), native.as_deref());
-        return;
-    }
-    let mut live = Typed(store.table_mut(0));
+    let op = rng.draw(15);
+    let mut live = Typed(store.table_mut(ids.slot));
     let key = Key::from(&row.guid);
     let lookup = |tx: &MutTxId| {
         tx.index_scan_point(ids.guid, &row.guid.to_le_bytes())
@@ -225,16 +218,13 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
         4 | 8 => {
             row.payload += 7;
             let arg = bsatn::to_vec(&row).unwrap();
+            let by = rng.draw(2) as usize;
             let engine = db
-                .update_mut_tx(tx, ids.table, ids.guid, &arg)
+                .update_mut_tx(tx, ids.table, [ids.guid, ids.alias][by], &arg)
                 .map(|(_, r, _)| read(r))
                 .map_err(error);
-            let native = live.update(0, row, &mut explicit);
-            if native.as_ref() == Err(&Errno::NO_SUCH_ROW) {
-                assert!(engine.is_err());
-            } else {
-                assert_eq!(engine.as_ref(), native.as_deref());
-            }
+            let native = live.update(by, row, &mut explicit);
+            assert_eq!(engine.as_ref(), native.as_deref());
         }
         7 => {
             let rel =
@@ -298,9 +288,8 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
             assert_eq!(sorted(expected), rows(actual.into_iter()));
         }
         14 => {
-            // The engine also counts the rows that this call deleted before.
-            tx.clear_table(ids.table).unwrap();
-            assert_eq!(store.count(0), store.clear(0));
+            let engine = tx.clear_table(ids.table).unwrap();
+            assert_eq!(engine, store.clear(ids.slot).unwrap());
         }
         _ => unreachable!(),
     }
@@ -371,18 +360,31 @@ fn main() {
     outcomes::new_primary_key();
     outcomes::revisions();
     outcomes::failed_call();
+    outcomes::missing_row();
+    outcomes::cleared_rows();
+    outcomes::events();
+    outcomes::events_after_a_failed_update();
     outcomes::places();
     outcomes::bounds();
     outcomes::bsatn_edits();
     let tx = begin(&db);
-    let index = |name| tx.index_id_from_name_or_alias(name).unwrap().unwrap();
-    let ids = Ids {
-        table,
-        events,
-        guid: index("volatile_rows_i0"),
-        position: index("volatile_rows_i2"),
-        area: index("volatile_rows_i3"),
+    let ids = |slot, event, name, table| {
+        let index = |i| tx.index_id_from_name_or_alias(&format!("{name}_i{i}"));
+        let index = |i| index(i).unwrap().unwrap();
+        Ids {
+            slot,
+            event,
+            table,
+            guid: index(0),
+            alias: index(1),
+            position: index(2),
+            area: index(3),
+        }
     };
+    let ids = [
+        ids(0, false, "volatile_rows", table),
+        ids(1, true, "volatile_events", events),
+    ];
     let _ = db.rollback_mut_tx(tx);
     let mut store = Store::default();
     store.mount(0, Kind::of::<Rows>());
@@ -398,8 +400,9 @@ fn main() {
         for call in 0..4 {
             let mut tx = begin(&db);
             let before = snapshot(&store);
-            verify(&tx, &store, ids);
+            ids.iter().for_each(|&ids| verify(&tx, &store, ids));
             for _ in 0..24 {
+                let ids = ids[usize::from(rng.draw(4) == 0)];
                 step(&db, &mut tx, ids, &mut store, &mut rng);
                 followed(&store, "a write");
                 verify(&tx, &store, ids);
@@ -450,7 +453,6 @@ fn main() {
                     assert_eq!(store.table(id).changed(), counts, "counts at seed {seed}");
                     if id == 1 {
                         assert_eq!(expected, adds, "events at seed {seed}");
-                        continue;
                     }
                     assert_eq!(sorted(expected), sorted(adds), "inserts at seed {seed}");
                     assert_eq!(sorted(deleted), sorted(removes), "deletes at seed {seed}");

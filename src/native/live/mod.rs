@@ -33,7 +33,8 @@ pub trait LiveTable: Sized + 'static {
     fn key(row: &Self::Row, index: usize) -> Key
     where
         Self: Table;
-    /// The indexes that give the two rows different keys, one bit each.
+    /// The indexes that can give the two rows different keys, one bit each. A bit also stands for the two
+    /// zeros of a float, which are one key.
     fn changed_keys(a: &Self::Row, b: &Self::Row) -> u32
     where
         Self: Table,

@@ -15,6 +15,15 @@ struct Place {
     x: u32,
 }
 
+#[table(accessor = volatile_height)]
+struct Height {
+    #[primary_key]
+    key: u32,
+    #[unique]
+    z: f32,
+    seen: bool,
+}
+
 #[table(accessor = shout, event)]
 struct Shout {
     id: u32,
@@ -42,6 +51,16 @@ fn change_nothing(ctx: &ReducerContext, id: u32) {
     let place = places.find(id).unwrap();
     places.delete(id);
     ctx.db.volatile_place().insert(place);
+}
+
+/// An index takes the two zeros for one key.
+#[reducer]
+fn change_the_sign_of_zero(ctx: &ReducerContext, key: u32) {
+    let heights = ctx.db.volatile_height();
+    heights.insert(Height { key, z: 0.0, seen: false });
+    heights.key().update(Height { key, z: -0.0, seen: true });
+    assert!(heights.iter().all(|height| height.seen && height.z.is_sign_negative()));
+    assert!(heights.try_insert(Height { key: key + 1, z: 0.0, seen: false }).is_err());
 }
 
 fn row(id: u32, x: u32) -> Vec<u8> {
@@ -81,4 +100,9 @@ fn a_table_without_net_changes_is_not_named() {
     world.call("fill", 3);
 
     assert_eq!(world.changes("change_nothing", 1, "volatile_place").tables, []);
+}
+
+#[test]
+fn a_row_can_change_the_sign_of_a_unique_zero() {
+    World::open().call("change_the_sign_of_zero", 1);
 }

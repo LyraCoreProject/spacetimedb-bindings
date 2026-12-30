@@ -29,9 +29,11 @@ jobs:
       # The test_utils test needs crates of the engine that compile only with the engine's lock file.
       - name: Build the tests
         run: cargo test --no-run
-      # deps and ui compare with the workspace and the compiler of SpacetimeDB.
+      # deps and the other files of ui compare with the workspace and the compiler of SpacetimeDB.
       - name: Run the tests
-        run: cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test changes --test fields --test 'registry*'
+        run: |
+          cargo test --no-fail-fast --lib --test 'environment*' --test held --test watchers --test changes --test fields --test 'registry*'
+          cargo test --test ui -- ui trybuild=too_many_indexes
       - name: Build the sample rules
         if: ${{ !cancelled() }}
         working-directory: tests/native-module

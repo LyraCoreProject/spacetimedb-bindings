@@ -33,7 +33,7 @@ pub struct Kind {
     pub page: bool,
     pub size: usize,
     pub key: fn(&dyn Any, usize) -> Key,
-    /// The indexes that give the two rows different keys, one bit each.
+    /// See [`super::LiveTable::changed_keys`].
     pub changed_keys: fn(&dyn Any, &dyn Any) -> u32,
     /// Whether both rows have the same BSATN bytes.
     pub same: fn(&dyn Any, &dyn Any) -> bool,

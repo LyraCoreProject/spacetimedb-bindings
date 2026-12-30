@@ -79,11 +79,8 @@ pub fn snapshots() {
     );
     assert!(table.find(0, &Key::from(&2u64)).unwrap().is_none());
     let mut pending = table.scan(3, query.clone()).unwrap();
-    assert_eq!(
-        store.clear(0).unwrap(),
-        19,
-        "the failed write already took row 2"
-    );
+    assert_eq!(store.count(0), Ok(19), "the failed write already took row 2");
+    store.clear(0).unwrap();
     store.undo();
     assert_eq!(before, snapshot(&store));
 
@@ -337,6 +334,86 @@ pub fn failed_call() {
         insert(store, 10..=12);
     }
     assert_eq!(snapshot(&store), snapshot(&other));
+}
+
+/// An update of a missing row names a key that is taken, but not by a row of the same call.
+pub fn missing_row() {
+    let mut store = world();
+    let mut table = Typed(store.table_mut(0));
+    table.insert(row(1), &mut explicit).unwrap();
+    let update = Row { alias: 1, ..row(2) };
+    let error = table.update(0, update.clone(), &mut explicit);
+    assert_eq!(error, Err(Errno::NO_SUCH_ROW));
+    store.finish();
+    let mut table = Typed(store.table_mut(0));
+    let error = table.update(0, update.clone(), &mut explicit);
+    assert_eq!(error, Err(Errno::UNIQUE_ALREADY_EXISTS));
+    table.0.delete(&row(1));
+    table.insert(row(1), &mut explicit).unwrap();
+    let error = table.update(0, update, &mut explicit);
+    assert_eq!(error, Err(Errno::UNIQUE_ALREADY_EXISTS));
+}
+
+/// The engine counts a committed row at each clear of a call, also when it is gone.
+pub fn cleared_rows() {
+    let mut store = world();
+    let mut table = Typed(store.table_mut(0));
+    table.insert(row(1), &mut explicit).unwrap();
+    store.finish();
+    assert_eq!([store.clear(0), store.clear(0)], [Ok(1), Ok(1)]);
+    store.undo();
+    let mut table = Typed(store.table_mut(0));
+    let update = Row { payload: 7, ..row(1) };
+    table.update(0, update, &mut explicit).unwrap();
+    assert_eq!([store.clear(0), store.clear(0)], [Ok(2), Ok(1)]);
+}
+
+/// An updated event takes a new place, and no watcher hears that events leave.
+pub fn events() {
+    let heard = Rc::new(Cell::new(0));
+    let told = heard.clone();
+    let mut store = world();
+    store.watch(1, Box::new(move |_, _| told.set(told.get() + 1)));
+    for commit in [false, true] {
+        let mut table = Typed(store.table_mut(1));
+        for guid in 1..=3 {
+            table.insert(row(guid), &mut explicit).unwrap();
+        }
+        let update = Row { payload: 7, ..row(1) };
+        table.update(0, update, &mut explicit).unwrap();
+        let mut guids = Vec::new();
+        table
+            .0
+            .changes(&mut |kind, r| guids.push((kind, typed_ref::<Row>(&**r).guid)));
+        assert_eq!(guids, [2, 3, 1].map(|guid| (Change::Event, guid)));
+        heard.set(0);
+        if commit {
+            store.finish();
+        } else {
+            store.undo();
+        }
+        assert_eq!((heard.get(), store.count(1)), (0, Ok(0)));
+    }
+}
+
+/// The engine gives new events the places of deleted ones, so the order of the deletes counts.
+pub fn events_after_a_failed_update() {
+    let mut store = world();
+    let mut table = Typed(store.table_mut(1));
+    for guid in 1..=3 {
+        table.insert(row(guid), &mut explicit).unwrap();
+    }
+    let update = Row { alias: 2, ..row(1) };
+    let revision = table.0.revision();
+    let error = table.update(0, update, &mut explicit);
+    assert_eq!(error, Err(Errno::UNIQUE_ALREADY_EXISTS));
+    assert_ne!(revision, table.0.revision(), "the order changed");
+    let area = Query::Point(Key::from(&1u8));
+    assert_eq!(table.0.delete_scan(3, area), Ok(3));
+    for guid in 4..=6 {
+        table.insert(row(guid), &mut explicit).unwrap();
+    }
+    assert!(table.iter().map(|event| event.guid).eq(4..=6));
 }
 
 pub fn bounds() {
