@@ -9,6 +9,7 @@ use crate::table::{IndexId, RowSource, Rows};
 use crate::{Errno, IterBuf, Serialize, Table, TableId};
 use smallvec::SmallVec;
 use std::any::Any;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 /// The rows of one scan, without their type.
@@ -228,10 +229,23 @@ pub fn find<T: Table>(index: usize, key: &impl Serialize) -> Option<T::Row> {
 }
 
 pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T::Row>> {
-    // A larger key is no number, and to build one costs time.
-    let number = (size_of_val(key) <= 8).then(|| Key::from(key).number());
     let bytes = || IterBuf::serialize(key).unwrap();
-    find_row(T::slot(), index, number.flatten(), &|| Key::from(key), &bytes).map(typed)
+    find_row(T::slot(), index, number(key), &|| Key::from(key), &bytes).map(typed)
+}
+
+#[inline]
+fn number<K: Serialize>(key: &K) -> Option<u64> {
+    // A larger key is no number, and to build one costs time.
+    if size_of::<K>() > 8 {
+        return None;
+    }
+    let key = ManuallyDrop::new(Key::from(key));
+    let number = key.number();
+    if number.is_none() {
+        // Only here, because a number owns nothing and most reads of a row come by one.
+        drop(ManuallyDrop::into_inner(key));
+    }
+    number
 }
 
 /// Most keys are a `number`, which goes in registers. Only a read of the engine needs the bytes.
