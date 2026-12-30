@@ -13,7 +13,7 @@ use std::any::Any;
 /// row count of such a table.
 pub trait Home: Default + 'static {
     type Row;
-    /// Gives every row. A new home that gets the rows in this order must give them in it as well.
+    /// Gives every row, in any order.
     fn all(&self, each: &mut dyn FnMut(&Self::Row));
     /// A write as a row, from SQL or a reload. Fails if another row has the place of `after`.
     fn write(&mut self, before: Option<&Self::Row>, after: Option<&Self::Row>)

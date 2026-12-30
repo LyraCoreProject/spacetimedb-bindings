@@ -46,6 +46,8 @@ column values concatenated in engine order to the sink, once even if empty.
 DELETE matches a whole row, DELETE_SCAN matches a scan, CLEAR takes only table.
 The out count is rows deleted or cleared, zero for INSERT/UPDATE. Sequence returns
 the next engine i128 little-endian for a live column. Gaps survive rollback.
+On a live table the Host uses only INSERT and DELETE. After another edit of the
+same call, CLEAR and UPDATE can give another count or error for a table with a home.
 
 ## One transaction
 
@@ -72,6 +74,7 @@ The optional C export `lyracore_import_v1(Handle, u32, Bytes, Slice<usize>) -> S
 imports one live table into a fresh world. It takes the candidate's table ID,
 concatenated BSATN rows and their cumulative end offsets in the previous scan order.
 The Host appends any column defaults before import. Rebuild indexes, preserve row
-order and skip sequences, undo, events, deltas and scheduling. No saved rows cross
+order and skip sequences, undo, events, deltas and scheduling. A home may give the
+rows in another order, and the Host compares them without it. No saved rows cross
 this interface. Discard the candidate on failure. The normal `Rules` layout and
 entry points stay unchanged.
