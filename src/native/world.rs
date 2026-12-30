@@ -39,6 +39,8 @@ pub(super) struct World {
     /// The outside writes that `store.empty` knows.
     empty_at: u64,
     edited: Vec<usize>,
+    /// The number of [`watchers`] under which the tables have their watchers.
+    watchers: u64,
     identity: Identity,
 }
 
@@ -51,6 +53,19 @@ thread_local! {
     static ACTIVE: RefCell<*mut ()> = const { RefCell::new(ptr::null_mut()) };
     static OUTSIDE_WRITES: Cell<u64> = const { Cell::new(0) };
     static ENDED_CALLS: Cell<u64> = const { Cell::new(0) };
+    static WATCHERS: Cell<u64> = const { Cell::new(1) };
+}
+
+/// The tables keep a watcher of [`crate::Table::on_write`] while this number stays the same. Keep the
+/// number next to what the watchers follow, and register again when it is another one. It is never 0.
+/// A patch changes it, and another Shard on this thread. A whole reload starts with new statics.
+pub fn watchers() -> u64 {
+    WATCHERS.get()
+}
+
+/// The next call finds no watchers. For a patch, which must not leave closures of the old code.
+pub fn drop_watchers() {
+    WATCHERS.set(WATCHERS.get() + 1);
 }
 
 /// Moves every table revision. For a write that this Module did not make and that nobody names.
@@ -177,6 +192,16 @@ impl World {
     /// Whether this call wrote to a saved table.
     pub fn edited(&self, slot: usize) -> bool {
         self.edited.contains(&slot)
+    }
+
+    /// Drops the watchers from before a patch, or from before this thread served another Shard.
+    fn check_watchers(&mut self) {
+        if self.watchers != watchers() {
+            drop_watchers();
+            self.watchers = watchers();
+            self.store.unwatch();
+            self.tables.iter_mut().for_each(|bound| bound.watch.clear());
+        }
     }
 
     /// The engine can change the order of rows at a commit, and an undo restores them.
@@ -309,11 +334,13 @@ impl Module for World {
             held_bytes: 0,
             empty_at: outside_writes(),
             edited: Vec::new(),
+            watchers: 0,
             identity: Identity::from_byte_array(identity),
         })
     }
 
     fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError> {
+        self.check_watchers();
         let sender = Identity::from_byte_array(ctx.sender().expect("Host sender"));
         let connection = ConnectionId::from_le_byte_array(ctx.connection);
         let time = Timestamp::from_micros_since_unix_epoch(ctx.time().expect("Host time"));

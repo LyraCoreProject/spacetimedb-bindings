@@ -366,7 +366,8 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     /// the same key. The first is `None` for a new row and the second for a deleted one. A write that
     /// is undone comes as one more write, back to the old row. A saved table names no rows: it passes
     /// `None` twice for each write and at the end of a call that wrote. `changed` must not use a
-    /// table. Each call of `on_write` adds a watcher.
+    /// table. Each call of `on_write` adds a watcher, so call it once for each number of
+    /// [`native::watchers`].
     /// `false` where the Module cannot know of every write. [`native::outside_write`] calls nothing.
     fn on_write(&self, changed: fn(Option<&Self::Row>, Option<&Self::Row>)) -> bool {
         #[cfg(not(target_arch = "wasm32"))]

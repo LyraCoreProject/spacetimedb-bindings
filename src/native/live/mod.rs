@@ -263,6 +263,10 @@ impl Store {
         self.tables[id].as_mut().expect("unbound table handle").watch(changed);
     }
 
+    pub(crate) fn unwatch(&mut self) {
+        self.tables.iter_mut().flatten().for_each(Relation::unwatch);
+    }
+
     pub fn count(&self, id: usize) -> Result<u64, Errno> {
         Ok(self.get(id)?.count())
     }

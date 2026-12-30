@@ -158,6 +158,10 @@ name = "held"
 path = "tests/held.rs"
 
 [[test]]
+name = "watchers"
+path = "tests/watchers.rs"
+
+[[test]]
 name = "registry"
 path = "tests/registry.rs"
 

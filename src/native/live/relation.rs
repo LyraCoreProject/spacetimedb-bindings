@@ -93,6 +93,10 @@ impl Relation {
         self.watch.push(changed);
     }
 
+    pub(super) fn unwatch(&mut self) {
+        self.watch.clear();
+    }
+
     /// Names a write to the slot, before it happens.
     #[inline]
     fn tell(&self, slot: Slot, after: Option<&dyn Any>) {
