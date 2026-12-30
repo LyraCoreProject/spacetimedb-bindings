@@ -119,6 +119,12 @@ impl Relation {
         Ok(self.unique(index)?.find(key).map(|entry| &entry.1))
     }
 
+    /// [`Self::find`] with [`Key::number`] in a unique index.
+    #[inline]
+    pub fn find_number(&self, index: usize, number: u64) -> Option<&AnyRow> {
+        self.indexes[index].find_number(number).map(|entry| &entry.1)
+    }
+
     pub fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
         let visible = |slot: Slot| self.rows[slot].value.is_some() && !self.inserted(slot);
         let rows = self.index(index)?.scan(query, &visible)?;

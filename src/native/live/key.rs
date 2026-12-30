@@ -21,6 +21,7 @@ impl<T: Serialize + ?Sized> From<&T> for Key {
     }
 }
 
+#[inline]
 fn number(value: &Value) -> Option<u64> {
     Some(match *value {
         Value::Bool(x) => x as u64,
@@ -52,7 +53,8 @@ impl Key {
         value
     }
 
-    pub(super) fn number(&self) -> Option<u64> {
+    #[inline]
+    pub fn number(&self) -> Option<u64> {
         match self {
             Self::Scalar(value) => number(value),
             _ => None,
