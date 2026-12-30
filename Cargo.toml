@@ -119,6 +119,11 @@ features = [
     "filters",
 ]
 
+[dev-dependencies.spacetimedb-lib]
+version = "=2.14.0"
+default-features = false
+features = ["test"]
+
 [dev-dependencies.trybuild]
 version = "1"
 
