@@ -6,17 +6,22 @@
 //! while [`send`](HttpClient::send) allows more complex requests with headers, bodies and other methods.
 
 #[cfg(target_arch = "wasm32")]
-use crate::rt::{read_bytes_source_as, read_bytes_source_into};
-#[cfg(target_arch = "wasm32")]
 use crate::IterBuf;
+#[cfg(target_arch = "wasm32")]
+use crate::rt::{read_bytes_source_as, read_bytes_source_into};
 // Imports used only by the (still-unstable) HTTP handler machinery.
 #[cfg(all(feature = "unstable", feature = "rand08"))]
 use crate::StdbRng;
 #[cfg(feature = "unstable")]
-use crate::{try_with_tx, with_tx, AuthCtx, Timestamp, TxContext};
+use crate::{AuthCtx, Timestamp, TxContext, try_with_tx, with_tx};
 use bytes::Bytes;
 #[cfg(all(feature = "rand08", feature = "unstable"))]
 use rand08::RngCore;
+#[cfg(feature = "unstable")]
+use spacetimedb_lib::Identity;
+use spacetimedb_lib::TimeDuration;
+#[cfg(all(feature = "unstable", feature = "rand08"))]
+use spacetimedb_lib::Uuid;
 #[cfg(target_arch = "wasm32")]
 use spacetimedb_lib::bsatn;
 #[cfg(feature = "unstable")]
@@ -24,12 +29,9 @@ use spacetimedb_lib::db::raw_def::v10::MethodOrAny;
 #[cfg(any(target_arch = "wasm32", feature = "unstable"))]
 use spacetimedb_lib::http as st_http;
 #[cfg(feature = "unstable")]
-use spacetimedb_lib::http::{character_is_acceptable_for_route_path, ACCEPTABLE_ROUTE_PATH_CHARS_HUMAN_DESCRIPTION};
-#[cfg(feature = "unstable")]
-use spacetimedb_lib::Identity;
-use spacetimedb_lib::TimeDuration;
-#[cfg(all(feature = "unstable", feature = "rand08"))]
-use spacetimedb_lib::Uuid;
+use spacetimedb_lib::http::{
+    ACCEPTABLE_ROUTE_PATH_CHARS_HUMAN_DESCRIPTION, character_is_acceptable_for_route_path,
+};
 #[cfg(all(feature = "unstable", feature = "rand08"))]
 use std::cell::Cell;
 #[cfg(all(feature = "unstable", feature = "rand08"))]
@@ -370,7 +372,11 @@ impl Router {
         // FIXME: either this check is too restrictive, or the checks in the other methods are too lenient.
         // Do we want it to be the case that the `sub_router` effectively takes ownership of the whole route below `path`,
         // or just the routes it actually contains?
-        if self.routes.iter().any(|route| route.path.starts_with(&path)) {
+        if self
+            .routes
+            .iter()
+            .any(|route| route.path.starts_with(&path))
+        {
             panic!("Cannot nest router at `{path}`; existing routes overlap with nested path");
         }
 
@@ -408,7 +414,11 @@ impl Router {
         };
 
         // TODO(perf): Adding a route is O(n), which means that building a router is O(n^2)
-        if self.routes.iter().any(|route| routes_overlap(route, &candidate)) {
+        if self
+            .routes
+            .iter()
+            .any(|route| routes_overlap(route, &candidate))
+        {
             panic!("Route conflict for `{path}`");
         }
 
@@ -448,7 +458,9 @@ fn routes_overlap(a: &RouteSpec, b: &RouteSpec) -> bool {
     if a.path != b.path {
         return false;
     }
-    matches!(a.method, MethodOrAny::Any) || matches!(b.method, MethodOrAny::Any) || a.method == b.method
+    matches!(a.method, MethodOrAny::Any)
+        || matches!(b.method, MethodOrAny::Any)
+        || a.method == b.method
 }
 
 /// Allows performing HTTP requests via [`HttpClient::send`] and [`HttpClient::get`].
@@ -470,7 +482,8 @@ enum HttpClientBackend {
 }
 
 #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-pub type TestHttpResponder = Rc<dyn Fn(&crate::test_utils::TestContext, Request) -> Result<Response, Error>>;
+pub type TestHttpResponder =
+    Rc<dyn Fn(&crate::test_utils::TestContext, Request) -> Result<Response, Error>>;
 
 impl HttpClient {
     pub(crate) fn host() -> Self {
@@ -480,7 +493,10 @@ impl HttpClient {
     }
 
     #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-    pub(crate) fn test(context: crate::test_utils::TestContext, responder: TestHttpResponder) -> Self {
+    pub(crate) fn test(
+        context: crate::test_utils::TestContext,
+        responder: TestHttpResponder,
+    ) -> Self {
         Self {
             backend: HttpClientBackend::Test { context, responder },
         }
@@ -544,15 +560,21 @@ impl HttpClient {
                 {
                     let (request, body) = request.into_parts();
                     let request = convert_request(request);
-                    let request =
-                        bsatn::to_vec(&request).expect("Failed to BSATN-serialize `spacetimedb_lib::http::Request`");
+                    let request = bsatn::to_vec(&request)
+                        .expect("Failed to BSATN-serialize `spacetimedb_lib::http::Request`");
 
-                    match spacetimedb_bindings_sys::procedure::http_request(&request, &body.into_bytes()) {
+                    match spacetimedb_bindings_sys::procedure::http_request(
+                        &request,
+                        &body.into_bytes(),
+                    ) {
                         Ok((response_source, body_source)) => {
-                            let response = read_bytes_source_as::<st_http::Response>(response_source);
                             let response =
-                                convert_response(response).expect("Invalid http response returned from host");
-                            let body = if body_source == spacetimedb_bindings_sys::raw::BytesSource::INVALID {
+                                read_bytes_source_as::<st_http::Response>(response_source);
+                            let response = convert_response(response)
+                                .expect("Invalid http response returned from host");
+                            let body = if body_source
+                                == spacetimedb_bindings_sys::raw::BytesSource::INVALID
+                            {
                                 // Empty response body — host returns INVALID source for empty bytes
                                 Body::from_bytes(Vec::<u8>::new())
                             } else {
@@ -608,7 +630,10 @@ impl HttpClient {
     /// }
     /// # }
     /// ```
-    pub fn get(&self, uri: impl TryInto<http::Uri, Error: Into<http::Error>>) -> Result<Response, Error> {
+    pub fn get(
+        &self,
+        uri: impl TryInto<http::Uri, Error: Into<http::Error>>,
+    ) -> Result<Response, Error> {
         self.send(
             http::Request::builder()
                 .method(http::Method::GET)
@@ -665,7 +690,11 @@ fn convert_request(parts: http::request::Parts) -> st_http::Request {
 
 #[cfg(target_arch = "wasm32")]
 fn convert_response(response: st_http::Response) -> http::Result<http::response::Parts> {
-    let st_http::Response { headers, version, code } = response;
+    let st_http::Response {
+        headers,
+        version,
+        code,
+    } = response;
 
     let (mut response, ()) = http::Response::new(()).into_parts();
     response.version = match version {
@@ -725,8 +754,10 @@ pub(crate) fn request_from_wire(request: st_http::Request, body: Bytes) -> http:
     parts.headers = headers
         .into_iter()
         .map(|(k, v)| {
-            let name = http::HeaderName::from_bytes(k.as_bytes()).expect("Invalid header name from host");
-            let value = http::HeaderValue::from_bytes(v.as_ref()).expect("Invalid header value from host");
+            let name =
+                http::HeaderName::from_bytes(k.as_bytes()).expect("Invalid header name from host");
+            let value =
+                http::HeaderValue::from_bytes(v.as_ref()).expect("Invalid header value from host");
             (name, value)
         })
         .collect();
@@ -930,9 +961,15 @@ mod tests {
             request.uri(),
             &http::Uri::from_static("https://example.invalid/upload?x=1")
         );
-        assert_eq!(request.headers()["content-type"], "application/octet-stream");
+        assert_eq!(
+            request.headers()["content-type"],
+            "application/octet-stream"
+        );
         assert_eq!(request.headers()["x-echo"], "value");
-        assert_eq!(request.into_body().into_bytes(), Bytes::from_static(b"payload"));
+        assert_eq!(
+            request.into_body().into_bytes(),
+            Bytes::from_static(b"payload")
+        );
     }
 
     #[test]

@@ -72,7 +72,13 @@ impl Context<'_> {
         Ok(count)
     }
 
-    pub fn scan<T, F>(&self, table: Table, scan: Scan<'_>, page: bool, decode: F) -> Result<Vec<T>, abi::Status>
+    pub fn scan<T, F>(
+        &self,
+        table: Table,
+        scan: Scan<'_>,
+        page: bool,
+        decode: F,
+    ) -> Result<Vec<T>, abi::Status>
     where
         F: Fn(Row<'_>) -> Result<T, abi::Status>,
     {
@@ -122,7 +128,13 @@ impl Context<'_> {
         check(unsafe { (self.host.scan)(self.host.ctx, request, rows) })
     }
 
-    pub fn edit(&self, table: Table, kind: u32, scan: Scan<'_>, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status> {
+    pub fn edit(
+        &self,
+        table: Table,
+        kind: u32,
+        scan: Scan<'_>,
+        row: &[u8],
+    ) -> Result<(u64, Vec<u8>), abi::Status> {
         unsafe extern "C" fn generated(ctx: abi::Handle, bytes: abi::Bytes) -> abi::Status {
             catch(|| {
                 let out = unsafe { &mut *ctx.cast::<Vec<u8>>() };

@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use spacetimedb::{rt, ReducerContext, ScheduleAt};
+use spacetimedb::{ReducerContext, ScheduleAt, rt};
 
 #[spacetimedb::table(accessor = alarm, scheduled(tick))]
 struct Alarm {

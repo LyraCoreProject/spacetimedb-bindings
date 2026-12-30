@@ -82,11 +82,17 @@ impl ViewArgs {
             let view = func_ident.to_string().to_snake_case();
             syn::Error::new(
                 Span::call_site(),
-                format_args!("must specify view accessor, e.g. `#[spacetimedb::view(accessor = {view})]"),
+                format_args!(
+                    "must specify view accessor, e.g. `#[spacetimedb::view(accessor = {view})]"
+                ),
             )
         })?;
-        let () = public
-            .ok_or_else(|| syn::Error::new(Span::call_site(), "views must be `public`, e.g. `#[view(public)]`"))?;
+        let () = public.ok_or_else(|| {
+            syn::Error::new(
+                Span::call_site(),
+                "views must be `public`, e.g. `#[view(public)]`",
+            )
+        })?;
         Ok(Self {
             name,
             primary_key,
@@ -140,7 +146,10 @@ fn extract_view_return_row_type(ty: &syn::Type) -> Option<&syn::Type> {
     };
 
     let seg = path.path.segments.last()?;
-    if !matches!(seg.ident.to_string().as_str(), "Vec" | "Option" | "RawQuery") {
+    if !matches!(
+        seg.ident.to_string().as_str(),
+        "Vec" | "Option" | "RawQuery"
+    ) {
         return None;
     }
     let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
@@ -162,8 +171,12 @@ pub(crate) fn view_impl(args: ViewArgs, original_function: &ItemFn) -> syn::Resu
         let err = |msg| syn::Error::new_spanned(param, msg);
         match param {
             syn::GenericParam::Lifetime(_) => {}
-            syn::GenericParam::Type(_) => return Err(err("type parameters are not allowed on views")),
-            syn::GenericParam::Const(_) => return Err(err("const parameters are not allowed on views")),
+            syn::GenericParam::Type(_) => {
+                return Err(err("type parameters are not allowed on views"));
+            }
+            syn::GenericParam::Const(_) => {
+                return Err(err("const parameters are not allowed on views"));
+            }
         }
     }
 
@@ -191,7 +204,10 @@ pub(crate) fn view_impl(args: ViewArgs, original_function: &ItemFn) -> syn::Resu
         }
     });
 
-    let arg_tys = typed_args.iter().map(|arg| arg.ty.as_ref()).collect::<Vec<_>>();
+    let arg_tys = typed_args
+        .iter()
+        .map(|arg| arg.ty.as_ref())
+        .collect::<Vec<_>>();
 
     // Extract the context type and the rest of the parameter types
     let [ctx_ty, arg_tys @ ..] = &arg_tys[..] else {
@@ -249,7 +265,8 @@ pub(crate) fn view_impl(args: ViewArgs, original_function: &ItemFn) -> syn::Resu
     });
 
     let explicit_name = args.name.as_ref();
-    let generate_explicit_names = generate_explicit_names_impl(&view_name, func_name, explicit_name);
+    let generate_explicit_names =
+        generate_explicit_names_impl(&view_name, func_name, explicit_name);
 
     let original_attrs = &original_function.attrs;
     let original_body = &original_function.block;
@@ -285,8 +302,7 @@ pub(crate) fn view_impl(args: ViewArgs, original_function: &ItemFn) -> syn::Resu
         )
     } else {
         let original_sig = &original_function.sig;
-        let returns_raw_query =
-            matches!(ret_ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "RawQuery"));
+        let returns_raw_query = matches!(ret_ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "RawQuery"));
         let emitted_body = if returns_raw_query {
             quote! { { ::core::convert::Into::into(#original_body) } }
         } else {

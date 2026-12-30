@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use spacetimedb::{rt, ReducerContext};
+use spacetimedb::{ReducerContext, rt};
 
 #[spacetimedb::reducer]
 fn ping(_: &ReducerContext) {}

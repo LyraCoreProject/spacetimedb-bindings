@@ -1,7 +1,7 @@
+use crate::ProcedureContext;
 #[cfg(feature = "unstable")]
 use crate::http::HandlerContext;
-use crate::ProcedureContext;
-use crate::{rand, ReducerContext};
+use crate::{ReducerContext, rand};
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use rand::distributions::{Distribution, Standard};
@@ -47,7 +47,8 @@ impl ReducerContext {
     ///
     /// For more information, see [`StdbRng`] and [`rand::Rng`].
     pub fn rng(&self) -> &StdbRng {
-        self.rng.get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
+        self.rng
+            .get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
     }
 }
 
@@ -88,7 +89,8 @@ impl ProcedureContext {
     ///
     /// For more information, see [`StdbRng`] and [`rand::Rng`].
     pub fn rng(&self) -> &StdbRng {
-        self.rng.get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
+        self.rng
+            .get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
     }
 }
 
@@ -113,7 +115,8 @@ impl HandlerContext {
     /// If you only need a single random value, you can use [`HandlerContext::random()`].
     #[cfg(feature = "unstable")]
     pub fn rng(&self) -> &StdbRng {
-        self.rng.get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
+        self.rng
+            .get_or_init(|| StdbRng::seed_from_ts(self.timestamp))
     }
 }
 

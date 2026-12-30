@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use spacetimedb::{reducer, ReducerContext};
+use spacetimedb::{ReducerContext, reducer};
 
 mod another {
     #[spacetimedb::reducer]

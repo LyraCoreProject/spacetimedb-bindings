@@ -1,6 +1,8 @@
 use spacetimedb::spacetimedb_lib::RawModuleDef;
 use spacetimedb::test_utils::{TestAuth, TestQueryError};
-use spacetimedb::{reducer, table, AnonymousViewContext, Query, ReducerContext, Table, Timestamp, ViewContext};
+use spacetimedb::{
+    AnonymousViewContext, Query, ReducerContext, Table, Timestamp, ViewContext, reducer, table,
+};
 
 #[path = "fixtures/idc_receiver/lib.rs"]
 mod receiver;
@@ -40,9 +42,17 @@ pub struct TestUtilsOutbox {
 }
 
 #[reducer(on_result(test_utils_outbox))]
-pub fn on_test_utils_outbox_result(_ctx: &ReducerContext, _row: TestUtilsOutbox, _result: Result<(), String>) {}
+pub fn on_test_utils_outbox_result(
+    _ctx: &ReducerContext,
+    _row: TestUtilsOutbox,
+    _result: Result<(), String>,
+) {
+}
 
-fn query_test_utils_users_by_name(from: spacetimedb::QueryBuilder, name: &str) -> impl Query<TestUtilsUser> {
+fn query_test_utils_users_by_name(
+    from: spacetimedb::QueryBuilder,
+    name: &str,
+) -> impl Query<TestUtilsUser> {
     from.test_utils_user()
         .r#where(|user| user.name.eq(name.to_owned()))
         .build()
@@ -70,25 +80,39 @@ fn module_def_includes_native_test_registrations() {
     };
 
     let tables = module.tables().expect("tables section should be present");
-    assert!(tables
-        .iter()
-        .any(|table| table.source_name.as_ref() == "test_utils_user"));
-    assert!(tables
-        .iter()
-        .any(|table| table.source_name.as_ref() == "test_utils_event"));
-    assert!(tables
-        .iter()
-        .any(|table| table.source_name.as_ref() == "test_utils_outbox"));
+    assert!(
+        tables
+            .iter()
+            .any(|table| table.source_name.as_ref() == "test_utils_user")
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|table| table.source_name.as_ref() == "test_utils_event")
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|table| table.source_name.as_ref() == "test_utils_outbox")
+    );
 
-    let reducers = module.reducers().expect("reducers section should be present");
-    assert!(reducers
-        .iter()
-        .any(|reducer| reducer.source_name.as_ref() == "add_test_utils_user"));
-    assert!(reducers
-        .iter()
-        .any(|reducer| reducer.source_name.as_ref() == "on_test_utils_outbox_result"));
+    let reducers = module
+        .reducers()
+        .expect("reducers section should be present");
+    assert!(
+        reducers
+            .iter()
+            .any(|reducer| reducer.source_name.as_ref() == "add_test_utils_user")
+    );
+    assert!(
+        reducers
+            .iter()
+            .any(|reducer| reducer.source_name.as_ref() == "on_test_utils_outbox_result")
+    );
 
-    let outboxes = module.outboxes().expect("outboxes section should be present");
+    let outboxes = module
+        .outboxes()
+        .expect("outboxes section should be present");
     assert_eq!(outboxes.len(), 1);
     let outbox = &outboxes[0];
     assert_eq!(outbox.table_name.as_ref(), "test_utils_outbox");
@@ -102,13 +126,18 @@ fn module_def_includes_native_test_registrations() {
         )
         .unwrap()
     );
-    assert_eq!(outbox.on_result_reducer.as_deref(), Some("on_test_utils_outbox_result"));
+    assert_eq!(
+        outbox.on_result_reducer.as_deref(),
+        Some("on_test_utils_outbox_result")
+    );
 }
 
 #[test]
 fn test_datastore_initializes_from_native_test_registrations() {
-    let datastore = spacetimedb::test_utils::TestDatastore::from_module_def(spacetimedb::test_utils::module_def())
-        .expect("test datastore should initialize");
+    let datastore = spacetimedb::test_utils::TestDatastore::from_module_def(
+        spacetimedb::test_utils::module_def(),
+    )
+    .expect("test datastore should initialize");
 
     assert!(datastore.table_id("test_utils_user").is_ok());
     assert!(datastore.table_id("test_utils_event").is_ok());
@@ -211,7 +240,8 @@ fn test_context_run_query_decode_mismatch_returns_error() {
         name: "Ada".to_owned(),
     });
 
-    let query = spacetimedb::RawQuery::<WrongRow>::new(r#"SELECT * FROM "test_utils_user""#.to_owned());
+    let query =
+        spacetimedb::RawQuery::<WrongRow>::new(r#"SELECT * FROM "test_utils_user""#.to_owned());
     let err = test.run_query(query).unwrap_err();
 
     assert!(matches!(err, TestQueryError::Decode(_)));
@@ -268,7 +298,8 @@ fn test_context_view_context_derives_sender_from_auth() {
     let connection_id = spacetimedb::ConnectionId::from_u128(8);
 
     let ctx = test.view_context(
-        TestAuth::from_jwt_payload(payload, connection_id).expect("JWT payload should be valid for tests"),
+        TestAuth::from_jwt_payload(payload, connection_id)
+            .expect("JWT payload should be valid for tests"),
     );
 
     assert_eq!(test_utils_sender_view(&ctx), expected_sender);
@@ -276,7 +307,8 @@ fn test_context_view_context_derives_sender_from_auth() {
 
 #[test]
 fn with_reducer_tx_uses_test_clock_and_internal_auth() {
-    let mut test = spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
+    let mut test =
+        spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
     test.identity = spacetimedb::Identity::from_claims("module-issuer", "module-subject");
     let timestamp = Timestamp::from_micros_since_unix_epoch(42);
     test.clock.set(timestamp);
@@ -300,7 +332,8 @@ fn with_reducer_tx_derives_sender_from_jwt_auth() {
     let connection_id = spacetimedb::ConnectionId::from_u128(7);
 
     test.with_reducer_tx::<_, ()>(
-        TestAuth::from_jwt_payload(payload, connection_id).expect("JWT payload should be valid for tests"),
+        TestAuth::from_jwt_payload(payload, connection_id)
+            .expect("JWT payload should be valid for tests"),
         |ctx| {
             assert_eq!(ctx.sender(), expected_sender);
             assert_eq!(ctx.database_identity(), test.identity);
@@ -317,12 +350,18 @@ fn with_reducer_tx_derives_sender_from_jwt_auth() {
 fn test_auth_rejects_invalid_jwt_payload() {
     let connection_id = spacetimedb::ConnectionId::from_u128(7);
 
-    assert!(TestAuth::from_jwt_payload(r#"{"iss":"issuer","sub":"subject"}"#, connection_id).is_ok());
+    assert!(
+        TestAuth::from_jwt_payload(r#"{"iss":"issuer","sub":"subject"}"#, connection_id).is_ok()
+    );
     assert!(TestAuth::from_jwt_payload(r#"{"sub":"subject"}"#, connection_id).is_err());
-    assert!(TestAuth::from_jwt_payload(r#"{"iss":"","sub":"subject","iat":0}"#, connection_id).is_err());
+    assert!(
+        TestAuth::from_jwt_payload(r#"{"iss":"","sub":"subject","iat":0}"#, connection_id).is_err()
+    );
 
     let mismatched_identity = spacetimedb::Identity::ONE;
-    let payload = format!(r#"{{"hex_identity":"{mismatched_identity}","iss":"issuer","sub":"subject","iat":0}}"#);
+    let payload = format!(
+        r#"{{"hex_identity":"{mismatched_identity}","iss":"issuer","sub":"subject","iat":0}}"#
+    );
     assert!(TestAuth::from_jwt_payload(payload, connection_id).is_err());
 }
 
@@ -358,7 +397,8 @@ fn with_reducer_tx_draws_distinct_seeds_from_test_rng() {
 #[cfg(feature = "rand08")]
 #[test]
 fn with_reducer_tx_rng_defaults_to_root_seed_zero() {
-    let first_test = spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
+    let first_test =
+        spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
     let first = first_test
         .with_reducer_tx::<_, ()>(TestAuth::internal(), |ctx| {
             Ok((ctx.random::<u64>(), ctx.random::<u64>()))
@@ -372,7 +412,8 @@ fn with_reducer_tx_rng_defaults_to_root_seed_zero() {
 
     assert_ne!(first, second);
 
-    let second_test = spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
+    let second_test =
+        spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
     let replayed_first = second_test
         .with_reducer_tx::<_, ()>(TestAuth::internal(), |ctx| {
             Ok((ctx.random::<u64>(), ctx.random::<u64>()))
@@ -505,7 +546,11 @@ fn with_reducer_tx_event_table_rows_are_transaction_scoped() {
             })
         );
         assert_eq!(
-            ctx.db.test_utils_event().message().filter("event").collect::<Vec<_>>(),
+            ctx.db
+                .test_utils_event()
+                .message()
+                .filter("event")
+                .collect::<Vec<_>>(),
             vec![TestUtilsEvent {
                 id: 1,
                 message: "event".to_owned(),
@@ -567,14 +612,15 @@ fn with_reducer_tx_event_table_constraints_are_transaction_scoped() {
             id: 1,
             message: "first".to_owned(),
         });
-        assert!(ctx
-            .db
-            .test_utils_event()
-            .try_insert(TestUtilsEvent {
-                id: 1,
-                message: "duplicate".to_owned(),
-            })
-            .is_err());
+        assert!(
+            ctx.db
+                .test_utils_event()
+                .try_insert(TestUtilsEvent {
+                    id: 1,
+                    message: "duplicate".to_owned(),
+                })
+                .is_err()
+        );
         Ok(())
     })
     .expect("first transaction should commit");
@@ -858,7 +904,10 @@ fn procedure_context_uses_test_http_responder() {
         .http({
             let seen_request = seen_request.clone();
             move |_test, request| {
-                seen_request.replace(Some((request.method().as_str().to_owned(), request.uri().to_string())));
+                seen_request.replace(Some((
+                    request.method().as_str().to_owned(),
+                    request.uri().to_string(),
+                )));
                 Ok(spacetimedb::http::Response::builder()
                     .status(201)
                     .header("x-test", "yes")
@@ -877,7 +926,10 @@ fn procedure_context_uses_test_http_responder() {
     assert_eq!(response.into_body().into_string().unwrap(), "created");
     assert_eq!(
         seen_request.borrow().as_ref(),
-        Some(&("GET".to_owned(), "https://example.invalid/create".to_owned()))
+        Some(&(
+            "GET".to_owned(),
+            "https://example.invalid/create".to_owned()
+        ))
     );
 }
 
@@ -978,10 +1030,11 @@ fn procedure_context_sleep_does_not_move_clock_back_after_hook() {
     let test = spacetimedb::test_utils::TestContext::new().expect("test context should initialize");
     let wake_time = Timestamp::from_micros_since_unix_epoch(500);
     let later_time = Timestamp::from_micros_since_unix_epoch(900);
-    let hooks = spacetimedb::test_utils::ProcedureTestHooks::new().on_sleep(move |test, _wake_time| {
-        test.clock.set(later_time);
-        Ok(())
-    });
+    let hooks =
+        spacetimedb::test_utils::ProcedureTestHooks::new().on_sleep(move |test, _wake_time| {
+            test.clock.set(later_time);
+            Ok(())
+        });
     let mut procedure = test
         .procedure_context_builder(TestAuth::internal())
         .hooks(hooks)

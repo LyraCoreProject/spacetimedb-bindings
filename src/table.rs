@@ -9,12 +9,13 @@ pub trait NativeTable {}
 #[cfg(target_arch = "wasm32")]
 impl<T> NativeTable for T {}
 
-use crate::{DeserializeOwned, IterBuf, Serialize, SpacetimeType, TableId, bsatn, rt::ExplicitNames, sys};
+use crate::{
+    DeserializeOwned, IterBuf, Serialize, SpacetimeType, TableId, bsatn, rt::ExplicitNames, sys,
+};
 use core::borrow::Borrow;
 use core::convert::Infallible;
 use core::fmt;
 use core::marker::PhantomData;
-use std::rc::Rc;
 pub use spacetimedb_lib::db::raw_def::v9::TableAccess;
 use spacetimedb_lib::{
     AlgebraicValue,
@@ -22,6 +23,7 @@ use spacetimedb_lib::{
 };
 use spacetimedb_lib::{FilterableValue, IndexScanRangeBoundsTerminator};
 pub use spacetimedb_primitives::{ColId, IndexId};
+use std::rc::Rc;
 
 #[doc(hidden)]
 #[derive(Clone)]
@@ -80,9 +82,13 @@ impl TableHandleBackend {
                 }
             }
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::Test { datastore, .. } => datastore.table_id(table_name).map_err(|_| sys::Errno::NO_SUCH_TABLE),
+            Self::Test { datastore, .. } => datastore
+                .table_id(table_name)
+                .map_err(|_| sys::Errno::NO_SUCH_TABLE),
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::TestTx { tx } => tx.table_id(table_name).map_err(|_| sys::Errno::NO_SUCH_TABLE),
+            Self::TestTx { tx } => tx
+                .table_id(table_name)
+                .map_err(|_| sys::Errno::NO_SUCH_TABLE),
         }
     }
 
@@ -102,9 +108,13 @@ impl TableHandleBackend {
         match self {
             Self::Host => Ok(I::index_id()),
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::Test { datastore, .. } => datastore.index_id(I::INDEX_NAME).map_err(|_| sys::Errno::NO_SUCH_INDEX),
+            Self::Test { datastore, .. } => datastore
+                .index_id(I::INDEX_NAME)
+                .map_err(|_| sys::Errno::NO_SUCH_INDEX),
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::TestTx { tx } => tx.index_id(I::INDEX_NAME).map_err(|_| sys::Errno::NO_SUCH_INDEX),
+            Self::TestTx { tx } => tx
+                .index_id(I::INDEX_NAME)
+                .map_err(|_| sys::Errno::NO_SUCH_INDEX),
         }
     }
 
@@ -139,17 +149,21 @@ impl TableHandleBackend {
                 }
             }
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::Test { datastore, .. } => datastore.insert_bsatn_generated_cols(table_id, row).map_err(|err| {
-                err.insert_errno_code()
-                    .and_then(sys::Errno::from_code)
-                    .unwrap_or(sys::Errno::HOST_CALL_FAILURE)
-            }),
+            Self::Test { datastore, .. } => datastore
+                .insert_bsatn_generated_cols(table_id, row)
+                .map_err(|err| {
+                    err.insert_errno_code()
+                        .and_then(sys::Errno::from_code)
+                        .unwrap_or(sys::Errno::HOST_CALL_FAILURE)
+                }),
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::TestTx { tx } => tx.insert_bsatn_generated_cols(table_id, row).map_err(|err| {
-                err.insert_errno_code()
-                    .and_then(sys::Errno::from_code)
-                    .unwrap_or(sys::Errno::HOST_CALL_FAILURE)
-            }),
+            Self::TestTx { tx } => tx
+                .insert_bsatn_generated_cols(table_id, row)
+                .map_err(|err| {
+                    err.insert_errno_code()
+                        .and_then(sys::Errno::from_code)
+                        .unwrap_or(sys::Errno::HOST_CALL_FAILURE)
+                }),
         }
     }
 
@@ -196,11 +210,17 @@ impl TableHandleBackend {
                 .table_row_count(table_id)
                 .map_err(|_| sys::Errno::NO_SUCH_TABLE),
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
-            Self::TestTx { tx } => tx.table_row_count(table_id).map_err(|_| sys::Errno::NO_SUCH_TABLE),
+            Self::TestTx { tx } => tx
+                .table_row_count(table_id)
+                .map_err(|_| sys::Errno::NO_SUCH_TABLE),
         }
     }
 
-    fn index_scan_point_bsatn(&self, index_id: IndexId, point: &[u8]) -> Result<TableIterInner, sys::Errno> {
+    fn index_scan_point_bsatn(
+        &self,
+        index_id: IndexId,
+        point: &[u8],
+    ) -> Result<TableIterInner, sys::Errno> {
         match self {
             Self::Host => {
                 #[cfg(target_arch = "wasm32")]
@@ -238,8 +258,14 @@ impl TableHandleBackend {
             Self::Host => {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    sys::datastore_index_scan_range_bsatn(index_id, prefix, prefix_elems, rstart, rend)
-                        .map(TableIterInner::Host)
+                    sys::datastore_index_scan_range_bsatn(
+                        index_id,
+                        prefix,
+                        prefix_elems,
+                        rstart,
+                        rend,
+                    )
+                    .map(TableIterInner::Host)
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -260,7 +286,11 @@ impl TableHandleBackend {
         }
     }
 
-    fn delete_by_index_scan_point_bsatn(&self, index_id: IndexId, point: &[u8]) -> Result<u32, sys::Errno> {
+    fn delete_by_index_scan_point_bsatn(
+        &self,
+        index_id: IndexId,
+        point: &[u8],
+    ) -> Result<u32, sys::Errno> {
         match self {
             Self::Host => {
                 #[cfg(target_arch = "wasm32")]
@@ -296,7 +326,13 @@ impl TableHandleBackend {
             Self::Host => {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    sys::datastore_delete_by_index_scan_range_bsatn(index_id, prefix, prefix_elems, rstart, rend)
+                    sys::datastore_delete_by_index_scan_range_bsatn(
+                        index_id,
+                        prefix,
+                        prefix_elems,
+                        rstart,
+                        rend,
+                    )
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -315,7 +351,12 @@ impl TableHandleBackend {
         }
     }
 
-    fn update_bsatn(&self, table_id: TableId, index_id: IndexId, row: &mut [u8]) -> Result<Vec<u8>, sys::Errno> {
+    fn update_bsatn(
+        &self,
+        table_id: TableId,
+        index_id: IndexId,
+        row: &mut [u8],
+    ) -> Result<Vec<u8>, sys::Errno> {
         match self {
             Self::Host => {
                 #[cfg(target_arch = "wasm32")]
@@ -384,14 +425,16 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     fn on_change(&self, changed: fn(Option<&Self::Row>)) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            handles::on_write::<Self>(move |before: Option<&Self::Row>, after: Option<&Self::Row>| {
-                if before.is_none() && after.is_none() {
-                    changed(None);
-                }
-                for row in before.into_iter().chain(after) {
-                    changed(Some(row));
-                }
-            });
+            handles::on_write::<Self>(
+                move |before: Option<&Self::Row>, after: Option<&Self::Row>| {
+                    if before.is_none() && after.is_none() {
+                        changed(None);
+                    }
+                    for row in before.into_iter().chain(after) {
+                        changed(Some(row));
+                    }
+                },
+            );
             return true;
         }
         let _ = changed;
@@ -405,11 +448,13 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     fn count(&self) -> u64 {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            return handles::count_table::<Self>().expect("datastore_table_row_count() call failed");
+            return handles::count_table::<Self>()
+                .expect("datastore_table_row_count() call failed");
         }
 
         if Self::IS_EVENT {
-            self.__backend().assert_event_table_available(Self::TABLE_NAME);
+            self.__backend()
+                .assert_event_table_available(Self::TABLE_NAME);
         }
 
         let table_id = self
@@ -442,7 +487,8 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
         }
 
         if Self::IS_EVENT {
-            self.__backend().assert_event_table_available(Self::TABLE_NAME);
+            self.__backend()
+                .assert_event_table_available(Self::TABLE_NAME);
         }
 
         let table_id = self
@@ -553,7 +599,8 @@ pub trait Table: TableInternal + ExplicitNames + NativeTable {
     fn clear(&self) -> u64 {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.__backend(), TableHandleBackend::Host) {
-            return handles::datastore_clear(Self::table_id()).expect("datastore_clear() call failed");
+            return handles::datastore_clear(Self::table_id())
+                .expect("datastore_clear() call failed");
         }
 
         sys::datastore_clear(Self::table_id()).expect("datastore_clear() call failed")
@@ -612,7 +659,8 @@ pub fn count<Tbl: Table>() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     return handles::count_table::<Tbl>().expect("datastore_table_row_count() call failed");
     #[cfg(target_arch = "wasm32")]
-    sys::datastore_table_row_count(Tbl::table_id()).expect("datastore_table_row_count() call failed")
+    sys::datastore_table_row_count(Tbl::table_id())
+        .expect("datastore_table_row_count() call failed")
 }
 
 #[doc(hidden)]
@@ -887,7 +935,10 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.backend, TableHandleBackend::Host) {
             let point = IterBuf::serialize(col_val).unwrap();
-            return (handles::remove::<Tbl>(Col::ORDINAL, &point, None) > 0, point);
+            return (
+                handles::remove::<Tbl>(Col::ORDINAL, &point, None) > 0,
+                point,
+            );
         }
 
         if Tbl::IS_EVENT {
@@ -903,7 +954,9 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
             .backend
             .delete_by_index_scan_point_bsatn(index_id, &point)
             .unwrap_or_else(|e| {
-                panic!("unique: unexpected error from datastore_delete_by_index_scan_point_bsatn: {e}")
+                panic!(
+                    "unique: unexpected error from datastore_delete_by_index_scan_point_bsatn: {e}"
+                )
             });
 
         (n_del > 0, point)
@@ -974,7 +1027,8 @@ impl<Tbl: Table, Col: Index + Column<Table = Tbl>> UniqueColumn<Tbl, Col::ColTyp
     #[doc(alias = "upsert")]
     #[cfg(feature = "unstable")]
     pub fn insert_or_update(&self, new_row: Tbl::Row) -> Tbl::Row {
-        self.try_insert_or_update(new_row).unwrap_or_else(|e| panic!("{e}"))
+        self.try_insert_or_update(new_row)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 }
 
@@ -993,13 +1047,17 @@ fn find<Tbl: Table, Col: Index + Column<Table = Tbl>>(
     }
 
     // Find the row with a match.
-    let index_id = backend.index_id::<Col>().expect("index_id_from_name() call failed");
+    let index_id = backend
+        .index_id::<Col>()
+        .expect("index_id_from_name() call failed");
     let point = IterBuf::serialize(col_val).unwrap();
 
     let iter = if Tbl::IS_EVENT {
         backend
             .index_scan_point_bsatn(index_id, &point)
-            .unwrap_or_else(|e| panic!("unexpected error from `datastore_index_scan_point_bsatn`: {e}"))
+            .unwrap_or_else(|e| {
+                panic!("unexpected error from `datastore_index_scan_point_bsatn`: {e}")
+            })
     } else {
         datastore_index_scan_point_bsatn(backend, index_id, &point)
     };
@@ -1016,7 +1074,11 @@ fn find<Tbl: Table, Col: Index + Column<Table = Tbl>>(
 
 /// See `sys::datastore_index_scan_point_bsatn`.
 /// Panics when the aforementioned errors.
-fn datastore_index_scan_point_bsatn(backend: &TableHandleBackend, index_id: IndexId, point: &[u8]) -> TableIterInner {
+fn datastore_index_scan_point_bsatn(
+    backend: &TableHandleBackend,
+    index_id: IndexId,
+    point: &[u8],
+) -> TableIterInner {
     backend
         .index_scan_point_bsatn(index_id, point)
         .unwrap_or_else(|e| panic!("unexpected error from `datastore_index_scan_point_bsatn`: {e}"))
@@ -1180,7 +1242,10 @@ impl<Tbl: Table, IndexType, Idx: IndexIsPointed> PointIndex<Tbl, IndexType, Idx>
     /// }
     /// # }
     /// ```
-    pub fn filter<P, K>(&self, point: P) -> impl Iterator<Item = Tbl::Row> + use<P, K, Tbl, IndexType, Idx>
+    pub fn filter<P, K>(
+        &self,
+        point: P,
+    ) -> impl Iterator<Item = Tbl::Row> + use<P, K, Tbl, IndexType, Idx>
     where
         P: WithPointArg<K>,
     {
@@ -1244,7 +1309,11 @@ impl<Tbl: Table, IndexType, Idx: IndexIsPointed> PointIndex<Tbl, IndexType, Idx>
         point.with_point_arg(|point| {
             self.backend
                 .delete_by_index_scan_point_bsatn(index_id, point)
-                .unwrap_or_else(|e| panic!("unexpected error from `datastore_delete_by_index_scan_point_bsatn`: {e}"))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "unexpected error from `datastore_delete_by_index_scan_point_bsatn`: {e}"
+                    )
+                })
                 .into()
         })
     }
@@ -1275,8 +1344,11 @@ where
         backend.assert_event_table_available(Tbl::TABLE_NAME);
     }
 
-    let index_id = backend.index_id::<Idx>().expect("index_id_from_name() call failed");
-    let iter = point.with_point_arg(|point| datastore_index_scan_point_bsatn(backend, index_id, point));
+    let index_id = backend
+        .index_id::<Idx>()
+        .expect("index_id_from_name() call failed");
+    let iter =
+        point.with_point_arg(|point| datastore_index_scan_point_bsatn(backend, index_id, point));
     Rows(RowSource::Encoded(TableIter::new(iter)))
 }
 
@@ -1303,7 +1375,10 @@ impl<Tbl: Table, IndexType, Idx: IndexIsPointed> PointIndexReadOnly<Tbl, IndexTy
         }
     }
 
-    pub fn filter<P, K>(&self, point: P) -> impl Iterator<Item = Tbl::Row> + use<P, K, Tbl, IndexType, Idx>
+    pub fn filter<P, K>(
+        &self,
+        point: P,
+    ) -> impl Iterator<Item = Tbl::Row> + use<P, K, Tbl, IndexType, Idx>
     where
         P: WithPointArg<K>,
     {
@@ -1615,7 +1690,11 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
             let (prefix, prefix_elems, rstart, rend) = args.args_for_syscall();
             self.backend
                 .delete_by_index_scan_range_bsatn(index_id, prefix, prefix_elems, rstart, rend)
-                .unwrap_or_else(|e| panic!("unexpected error from `datastore_delete_by_index_scan_range_bsatn`: {e}"))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "unexpected error from `datastore_delete_by_index_scan_range_bsatn`: {e}"
+                    )
+                })
                 .into()
         }
     }
@@ -1625,10 +1704,7 @@ impl<Tbl: Table, IndexType, Idx: IndexIsRanged> RangedIndex<Tbl, IndexType, Idx>
 ///
 /// The type parameter `K` is either `()` or [`SingleBound`]
 /// and is used to workaround the orphan rule.
-fn filter<Tbl, Idx, IndexType, B, K>(
-    backend: &TableHandleBackend,
-    b: B,
-) -> Rows<Tbl::Row>
+fn filter<Tbl, Idx, IndexType, B, K>(backend: &TableHandleBackend, b: B) -> Rows<Tbl::Row>
 where
     Tbl: Table,
     Idx: Index,
@@ -1652,7 +1728,9 @@ where
         backend.assert_event_table_available(Tbl::TABLE_NAME);
     }
 
-    let index_id = backend.index_id::<Idx>().expect("index_id_from_name() call failed");
+    let index_id = backend
+        .index_id::<Idx>()
+        .expect("index_id_from_name() call failed");
 
     let iter = if const { is_point_scan::<Idx, B, _, _>() } {
         b.with_point_arg(|point| datastore_index_scan_point_bsatn(backend, index_id, point))
@@ -1661,7 +1739,9 @@ where
         let (prefix, prefix_elems, rstart, rend) = args.args_for_syscall();
         backend
             .index_scan_range_bsatn(index_id, prefix, prefix_elems, rstart, rend)
-            .unwrap_or_else(|e| panic!("unexpected error from `datastore_index_scan_range_bsatn`: {e}"))
+            .unwrap_or_else(|e| {
+                panic!("unexpected error from `datastore_index_scan_range_bsatn`: {e}")
+            })
     };
 
     Rows(RowSource::Encoded(TableIter::new(iter)))
@@ -1690,7 +1770,10 @@ impl<Tbl: Table, IndexType, Idx: Index> RangedIndexReadOnly<Tbl, IndexType, Idx>
         }
     }
 
-    pub fn filter<B, K>(&self, b: B) -> impl Iterator<Item = Tbl::Row> + use<B, K, Tbl, IndexType, Idx>
+    pub fn filter<B, K>(
+        &self,
+        b: B,
+    ) -> impl Iterator<Item = Tbl::Row> + use<B, K, Tbl, IndexType, Idx>
     where
         B: IndexScanRangeBounds<IndexType, K>,
     {
@@ -1748,7 +1831,10 @@ impl IndexScanRangeArgs {
     pub(crate) fn args_for_syscall(&self) -> (&[u8], ColId, &[u8], &[u8]) {
         let prefix = &self.data[..self.rstart_idx];
         let (rstart, rend) = if let Some(rend_idx) = self.rend_idx {
-            (&self.data[self.rstart_idx..rend_idx], &self.data[rend_idx..])
+            (
+                &self.data[self.rstart_idx..rend_idx],
+                &self.data[rend_idx..],
+            )
         } else {
             let elem = &self.data[self.rstart_idx..];
             (elem, elem)
@@ -2046,7 +2132,9 @@ fn insert_with_backend<T: Table>(
         backend.assert_event_table_available(T::TABLE_NAME);
     }
 
-    let table_id = backend.table_id_of::<T>().expect("table_id_from_name() call failed");
+    let table_id = backend
+        .table_id_of::<T>()
+        .expect("table_id_from_name() call failed");
     // Encode the row as bsatn into the buffer `buf`.
     buf.clear();
     buf.serialize_into(&row).unwrap();
@@ -2066,7 +2154,9 @@ fn insertion_error<T: Table>(e: sys::Errno) -> TryInsertError<T> {
         sys::Errno::UNIQUE_ALREADY_EXISTS => {
             T::UniqueConstraintViolation::get().map(TryInsertError::UniqueConstraintViolation)
         }
-        sys::Errno::AUTO_INC_OVERFLOW => T::AutoIncOverflow::get().map(TryInsertError::AutoIncOverflow),
+        sys::Errno::AUTO_INC_OVERFLOW => {
+            T::AutoIncOverflow::get().map(TryInsertError::AutoIncOverflow)
+        }
         _ => None,
     };
     err.unwrap_or_else(|| panic!("unexpected insertion error: {e}"))
@@ -2074,23 +2164,32 @@ fn insertion_error<T: Table>(e: sys::Errno) -> TryInsertError<T> {
 
 /// Update a row of type `T` to `row` using the index identified by `index_id`.
 #[track_caller]
-fn update<T: Table>(backend: &TableHandleBackend, index_id: IndexId, mut row: T::Row, mut buf: IterBuf) -> T::Row {
+fn update<T: Table>(
+    backend: &TableHandleBackend,
+    index_id: IndexId,
+    mut row: T::Row,
+    mut buf: IterBuf,
+) -> T::Row {
     if T::IS_EVENT {
         backend.assert_event_table_available(T::TABLE_NAME);
     }
 
-    let table_id = backend.table_id_of::<T>().expect("table_id_from_name() call failed");
+    let table_id = backend
+        .table_id_of::<T>()
+        .expect("table_id_from_name() call failed");
     // Encode the row as bsatn into the buffer `buf`.
     buf.clear();
     buf.serialize_into(&row).unwrap();
 
     // Insert row into table.
     // When table has an auto-incrementing column, we must re-decode the changed `buf`.
-    let res = backend.update_bsatn(table_id, index_id, &mut buf).map(|gen_cols| {
-        // Let the caller handle any generated columns written back by `sys::datastore_update_bsatn` to `buf`.
-        T::integrate_generated_columns(&mut row, &gen_cols);
-        row
-    });
+    let res = backend
+        .update_bsatn(table_id, index_id, &mut buf)
+        .map(|gen_cols| {
+            // Let the caller handle any generated columns written back by `sys::datastore_update_bsatn` to `buf`.
+            T::integrate_generated_columns(&mut row, &gen_cols);
+            row
+        });
 
     // TODO(centril): introduce a `TryUpdateError`.
     res.unwrap_or_else(|e| panic!("unexpected update error: {e}"))

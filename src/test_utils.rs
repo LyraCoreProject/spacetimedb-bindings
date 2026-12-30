@@ -13,15 +13,17 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Weak};
 
-#[cfg(not(target_arch = "wasm32"))]
-use spacetimedb_lib::db::raw_def::v10::{RawEnvVarTypeV10, RawEnvironmentDeclarationV10, RawModuleDefV10Section};
 use spacetimedb_lib::RawModuleDef;
+#[cfg(not(target_arch = "wasm32"))]
+use spacetimedb_lib::db::raw_def::v10::{
+    RawEnvVarTypeV10, RawEnvironmentDeclarationV10, RawModuleDefV10Section,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use spacetimedb_test_datastore::{TestDatastore, TestDatastoreError};
@@ -71,7 +73,9 @@ impl Default for TestClock {
 #[cfg(not(target_arch = "wasm32"))]
 impl Clone for TestClock {
     fn clone(&self) -> Self {
-        Self { now: self.now.clone() }
+        Self {
+            now: self.now.clone(),
+        }
     }
 }
 
@@ -175,7 +179,8 @@ impl TestAuth {
         connection_id: crate::ConnectionId,
     ) -> Result<Self, TestAuthError> {
         let jwt_payload = jwt_payload.into();
-        let claims: serde_json::Value = serde_json::from_str(&jwt_payload).map_err(TestAuthError::InvalidPayload)?;
+        let claims: serde_json::Value =
+            serde_json::from_str(&jwt_payload).map_err(TestAuthError::InvalidPayload)?;
         let sender = validate_test_jwt_claims(&claims).map_err(TestAuthError::InvalidClaims)?;
         Ok(Self::Authenticated {
             jwt_payload,
@@ -307,7 +312,9 @@ pub enum TestEnvError {
 impl std::fmt::Display for TestEnvError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UndeclaredKey(key) => write!(f, "environment key is not declared by the module: {key}"),
+            Self::UndeclaredKey(key) => {
+                write!(f, "environment key is not declared by the module: {key}")
+            }
             Self::InvalidValue(key) => write!(f, "value is not allowed for environment key: {key}"),
         }
     }
@@ -381,7 +388,13 @@ pub(crate) struct TestEnvironmentId(u64);
 impl TestEnvironmentId {
     /// Mirrors the host: undeclared keys panic, absent keys read as `None`.
     pub(crate) fn get(self, key: &str) -> Option<String> {
-        let environment = { TEST_ENVIRONMENTS.lock().unwrap().get(&self.0).and_then(Weak::upgrade) };
+        let environment = {
+            TEST_ENVIRONMENTS
+                .lock()
+                .unwrap()
+                .get(&self.0)
+                .and_then(Weak::upgrade)
+        };
         let environment = environment.expect("test environment has expired");
 
         if let Err(error) = environment.declaration(key) {
@@ -415,7 +428,10 @@ impl ProcedureTestHooks {
     /// Add a hook that runs after each successful procedure transaction commit.
     ///
     /// Hook failures panic after the transaction has already committed.
-    pub fn after_tx_commit(mut self, hook: impl FnMut(&TestContext) -> anyhow::Result<()> + 'static) -> Self {
+    pub fn after_tx_commit(
+        mut self,
+        hook: impl FnMut(&TestContext) -> anyhow::Result<()> + 'static,
+    ) -> Self {
         self.after_tx_commit.push(Box::new(hook));
         self
     }
@@ -434,14 +450,16 @@ impl ProcedureTestHooks {
     #[doc(hidden)]
     pub fn __run_after_tx_commit(&mut self, ctx: &TestContext) {
         for hook in &mut self.after_tx_commit {
-            hook(ctx).unwrap_or_else(|err| panic!("procedure test after_tx_commit hook failed: {err}"));
+            hook(ctx)
+                .unwrap_or_else(|err| panic!("procedure test after_tx_commit hook failed: {err}"));
         }
     }
 
     #[doc(hidden)]
     pub fn __run_on_sleep(&mut self, ctx: &TestContext, wake_time: crate::Timestamp) {
         for hook in &mut self.on_sleep {
-            hook(ctx, wake_time).unwrap_or_else(|err| panic!("procedure test on_sleep hook failed: {err}"));
+            hook(ctx, wake_time)
+                .unwrap_or_else(|err| panic!("procedure test on_sleep hook failed: {err}"));
         }
     }
 }
@@ -460,8 +478,11 @@ impl<'a> ProcedureContextBuilder<'a> {
     /// Install the HTTP responder used by this procedure context.
     pub fn http(
         mut self,
-        responder: impl Fn(&TestContext, crate::http::Request) -> Result<crate::http::Response, crate::http::Error>
-            + 'static,
+        responder: impl Fn(
+            &TestContext,
+            crate::http::Request,
+        ) -> Result<crate::http::Response, crate::http::Error>
+        + 'static,
     ) -> Self {
         self.http_responder = std::rc::Rc::new(responder);
         self
@@ -543,7 +564,11 @@ impl TestContext {
         if !allowed {
             return Err(TestEnvError::InvalidValue(key.to_owned()));
         }
-        self.environment.values.lock().unwrap().insert(key.to_owned(), value);
+        self.environment
+            .values
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value);
         Ok(())
     }
 
@@ -569,7 +594,9 @@ impl TestContext {
         Q: crate::Query<Row>,
         Row: crate::SpacetimeType + crate::DeserializeOwned,
     {
-        let rows = self.datastore.run_select_query(&query.into_sql(), self.identity)?;
+        let rows = self
+            .datastore
+            .run_select_query(&query.into_sql(), self.identity)?;
         rows.into_iter()
             .map(|row| {
                 <Row as crate::Deserialize>::deserialize(
@@ -585,12 +612,19 @@ impl TestContext {
     /// Create a [`ViewContext`](crate::ViewContext) backed by this test context's datastore.
     pub fn view_context(&self, auth: TestAuth) -> crate::ViewContext {
         let (_, _, sender) = auth.into_parts(self.identity);
-        crate::ViewContext::__test(self.env(), sender, crate::LocalReadOnly::__test(self.datastore.clone()))
+        crate::ViewContext::__test(
+            self.env(),
+            sender,
+            crate::LocalReadOnly::__test(self.datastore.clone()),
+        )
     }
 
     /// Create an [`AnonymousViewContext`](crate::AnonymousViewContext) backed by this test context's datastore.
     pub fn anonymous_view_context(&self) -> crate::AnonymousViewContext {
-        crate::AnonymousViewContext::__test(self.env(), crate::LocalReadOnly::__test(self.datastore.clone()))
+        crate::AnonymousViewContext::__test(
+            self.env(),
+            crate::LocalReadOnly::__test(self.datastore.clone()),
+        )
     }
 
     #[cfg(feature = "unstable")]

@@ -1,22 +1,29 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::query_builder::{FromWhere, HasCols, LeftSemiJoin, RawQuery, RightSemiJoin, Table as QbTable};
-use crate::table::IndexAlgo;
-use crate::{sys, AnonymousViewContext, IterBuf, ReducerContext, ReducerResult, SpacetimeType, Table, ViewContext};
-use spacetimedb_lib::bsatn::EncodeError;
-use spacetimedb_lib::db::raw_def::v10::{
-    CaseConversionPolicy, ExplicitNames as RawExplicitNames, RawEnvVarTypeV10, RawEnvironmentDeclarationV10,
-    RawModuleDefV10Builder,
+use crate::query_builder::{
+    FromWhere, HasCols, LeftSemiJoin, RawQuery, RightSemiJoin, Table as QbTable,
 };
+use crate::table::IndexAlgo;
+use crate::{
+    AnonymousViewContext, IterBuf, ReducerContext, ReducerResult, SpacetimeType, Table,
+    ViewContext, sys,
+};
+use spacetimedb_lib::bsatn::EncodeError;
 pub use spacetimedb_lib::db::raw_def::v9::Lifecycle as LifecycleReducer;
 use spacetimedb_lib::db::raw_def::v9::{RawIndexAlgorithm, TableType, ViewResultHeader};
+use spacetimedb_lib::db::raw_def::v10::{
+    CaseConversionPolicy, ExplicitNames as RawExplicitNames, RawEnvVarTypeV10,
+    RawEnvironmentDeclarationV10, RawModuleDefV10Builder,
+};
 #[cfg(any(target_arch = "wasm32", feature = "unstable"))]
 use spacetimedb_lib::de::DeserializeOwned;
 use spacetimedb_lib::de::{self, Deserialize, Error as _, SeqProductAccess};
 use spacetimedb_lib::sats::typespace::TypespaceBuilder;
-use spacetimedb_lib::sats::{impl_deserialize, impl_serialize, ProductTypeElement};
+use spacetimedb_lib::sats::{ProductTypeElement, impl_deserialize, impl_serialize};
 use spacetimedb_lib::ser::{Serialize, SerializeSeqProduct};
-use spacetimedb_lib::{bsatn, AlgebraicType, ConnectionId, Identity, ProductType, RawModuleDef, Timestamp};
+use spacetimedb_lib::{
+    AlgebraicType, ConnectionId, Identity, ProductType, RawModuleDef, Timestamp, bsatn,
+};
 use spacetimedb_primitives::*;
 use std::convert::Infallible;
 use std::fmt;
@@ -102,7 +109,8 @@ pub fn invoke_view<'a, A: Args<'a>, T: ViewReturn>(
     let SerDeArgs(args) = bsatn::from_slice(args).expect("unable to decode args");
     let retn = view.invoke(&ctx, args);
     let mut buf = IterBuf::take();
-    retn.to_writer(&mut buf).expect("unable to encode view return value");
+    retn.to_writer(&mut buf)
+        .expect("unable to encode view return value");
     std::mem::take(&mut *buf)
 }
 /// A trait for types representing the execution logic of a caller-specific view.
@@ -131,7 +139,8 @@ pub fn invoke_anonymous_view<'a, A: Args<'a>, T: ViewReturn>(
     let SerDeArgs(args) = bsatn::from_slice(args).expect("unable to decode args");
     let retn = view.invoke(&ctx, args);
     let mut buf = IterBuf::take();
-    retn.to_writer(&mut buf).expect("unable to encode view return value");
+    retn.to_writer(&mut buf)
+        .expect("unable to encode view return value");
     std::mem::take(&mut *buf)
 }
 /// A trait for types representing the execution logic of an anonymous view.
@@ -323,7 +332,9 @@ pub trait HttpHandlerContextArg {
 impl HttpHandlerContextArg for &mut HandlerContext {}
 
 #[cfg(feature = "unstable")]
-#[diagnostic::on_unimplemented(message = "the second argument of an HTTP handler must be `spacetimedb::http::Request`")]
+#[diagnostic::on_unimplemented(
+    message = "the second argument of an HTTP handler must be `spacetimedb::http::Request`"
+)]
 pub trait HttpHandlerRequestArg {
     #[doc(hidden)]
     const _ITEM: () = ();
@@ -362,7 +373,9 @@ pub trait ViewArg {
 impl<T: SpacetimeType> ViewArg for T {}
 
 /// A trait of types that can be the return type of a view.
-#[diagnostic::on_unimplemented(message = "Views must return `Vec<T>` or `Option<T>` where `T` is a `SpacetimeType`")]
+#[diagnostic::on_unimplemented(
+    message = "Views must return `Vec<T>` or `Option<T>` where `T` is a `SpacetimeType`"
+)]
 pub trait ViewReturn {
     #[doc(hidden)]
     const _ITEM: () = ();
@@ -518,8 +531,9 @@ impl ViewRegistrar<AnonymousViewContext> {
 }
 
 /// Assert that a reducer type-checks with a given type.
-pub const fn scheduled_typecheck<'de, Row, FnKind>(_x: impl ExportFunctionForScheduledTable<'de, Row, FnKind>)
-where
+pub const fn scheduled_typecheck<'de, Row, FnKind>(
+    _x: impl ExportFunctionForScheduledTable<'de, Row, FnKind>,
+) where
     Row: SpacetimeType + Serialize + Deserialize<'de>,
 {
     core::mem::forget(_x);
@@ -586,11 +600,11 @@ impl<'de, TableRow: SpacetimeType + Serialize + Deserialize<'de>, F: Reducer<'de
 }
 
 impl<
-        'de,
-        TableRow: SpacetimeType + Serialize + Deserialize<'de>,
-        Ret: SpacetimeType + Serialize + Deserialize<'de>,
-        F: Procedure<'de, (TableRow,), Ret>,
-    > ExportFunctionForScheduledTable<'de, TableRow, FnKindProcedure<Ret>> for F
+    'de,
+    TableRow: SpacetimeType + Serialize + Deserialize<'de>,
+    Ret: SpacetimeType + Serialize + Deserialize<'de>,
+    F: Procedure<'de, (TableRow,), Ret>,
+> ExportFunctionForScheduledTable<'de, TableRow, FnKindProcedure<Ret>> for F
 {
 }
 
@@ -664,10 +678,16 @@ impl<'de, A: Args<'de>> de::ProductVisitor<'de> for ArgsVisitor<A> {
     fn product_kind(&self) -> de::ProductKind {
         de::ProductKind::ReducerArgs
     }
-    fn visit_seq_product<Acc: SeqProductAccess<'de>>(self, prod: Acc) -> Result<Self::Output, Acc::Error> {
+    fn visit_seq_product<Acc: SeqProductAccess<'de>>(
+        self,
+        prod: Acc,
+    ) -> Result<Self::Output, Acc::Error> {
         A::visit_seq_product(prod)
     }
-    fn visit_named_product<Acc: de::NamedProductAccess<'de>>(self, _prod: Acc) -> Result<Self::Output, Acc::Error> {
+    fn visit_named_product<Acc: de::NamedProductAccess<'de>>(
+        self,
+        _prod: Acc,
+    ) -> Result<Self::Output, Acc::Error> {
         Err(Acc::Error::named_products_not_supported())
     }
 }
@@ -780,7 +800,8 @@ macro_rules! impl_reducer_procedure_view {
 }
 
 impl_reducer_procedure_view!(
-    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, AA, AB, AC, AD, AE, AF
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, AA, AB, AC, AD,
+    AE, AF
 );
 
 /// Provides deserialization and serialization for any type `A: Args`.
@@ -886,7 +907,9 @@ impl From<IndexAlgo<'_>> for RawIndexAlgorithm {
             IndexAlgo::Hash { columns } => RawIndexAlgorithm::Hash {
                 columns: columns.iter().copied().collect(),
             },
-            IndexAlgo::Direct { column } => RawIndexAlgorithm::Direct { column: column.into() },
+            IndexAlgo::Direct { column } => RawIndexAlgorithm::Direct {
+                column: column.into(),
+            },
         }
     }
 }
@@ -896,7 +919,9 @@ pub fn register_reducer<'a, A: Args<'a>, I: FnInfo<Invoke = ReducerFn>>(_: impl 
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         if let Some(lifecycle) = I::LIFECYCLE {
-            module.inner.add_lifecycle_reducer(lifecycle, I::NAME, params);
+            module
+                .inner
+                .add_lifecycle_reducer(lifecycle, I::NAME, params);
         } else {
             module.inner.add_reducer(I::NAME, params);
         }
@@ -911,11 +936,15 @@ pub fn register_reducer<'a, A: Args<'a>, I: FnInfo<Invoke = ReducerFn>>(_: impl 
 
 #[cfg(feature = "test-utils")]
 #[doc(hidden)]
-pub fn register_reducer_for_tests<'a, A: Args<'a>, I: FnInfo<Invoke = ReducerFn>>(_: impl Reducer<'a, A>) {
+pub fn register_reducer_for_tests<'a, A: Args<'a>, I: FnInfo<Invoke = ReducerFn>>(
+    _: impl Reducer<'a, A>,
+) {
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         if let Some(lifecycle) = I::LIFECYCLE {
-            module.inner.add_lifecycle_reducer(lifecycle, I::NAME, params);
+            module
+                .inner
+                .add_lifecycle_reducer(lifecycle, I::NAME, params);
         } else {
             module.inner.add_reducer(I::NAME, params);
         }
@@ -967,9 +996,14 @@ where
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         let return_type = I::return_type(&mut module.inner).unwrap();
-        module
-            .inner
-            .add_view(I::NAME, module.views.len(), true, false, params, return_type);
+        module.inner.add_view(
+            I::NAME,
+            module.views.len(),
+            true,
+            false,
+            params,
+            return_type,
+        );
         if !I::VIEW_PRIMARY_KEY_COLUMNS.is_empty() {
             module
                 .inner
@@ -992,9 +1026,14 @@ where
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         let return_type = I::return_type(&mut module.inner).unwrap();
-        module
-            .inner
-            .add_view(I::NAME, module.views.len(), true, false, params, return_type);
+        module.inner.add_view(
+            I::NAME,
+            module.views.len(),
+            true,
+            false,
+            params,
+            return_type,
+        );
 
         module.inner.add_explicit_names(I::explicit_names());
     })
@@ -1030,9 +1069,14 @@ where
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         let return_type = I::return_type(&mut module.inner).unwrap();
-        module
-            .inner
-            .add_view(I::NAME, module.views_anon.len(), true, true, params, return_type);
+        module.inner.add_view(
+            I::NAME,
+            module.views_anon.len(),
+            true,
+            true,
+            params,
+            return_type,
+        );
         if !I::VIEW_PRIMARY_KEY_COLUMNS.is_empty() {
             module
                 .inner
@@ -1055,9 +1099,14 @@ where
     register_describer(|module| {
         let params = A::schema::<I>(&mut module.inner);
         let return_type = I::return_type(&mut module.inner).unwrap();
-        module
-            .inner
-            .add_view(I::NAME, module.views_anon.len(), true, true, params, return_type);
+        module.inner.add_view(
+            I::NAME,
+            module.views_anon.len(),
+            true,
+            true,
+            params,
+            return_type,
+        );
 
         module.inner.add_explicit_names(I::explicit_names());
     })
@@ -1151,7 +1200,9 @@ mod string_environment_value_sealed {
 #[diagnostic::on_unimplemented(
     message = "`#[env(values(...))]` requires `String` or `Option<String>`; map enum variants with `#[env(value = \"...\")]` instead"
 )]
-pub trait StringEnvironmentValue: EnvironmentValue + string_environment_value_sealed::Sealed {
+pub trait StringEnvironmentValue:
+    EnvironmentValue + string_environment_value_sealed::Sealed
+{
     fn with_constraint(constraint: RawEnvVarTypeV10) -> RawEnvVarTypeV10 {
         constraint
     }
@@ -1331,7 +1382,12 @@ extern "C" fn __call_reducer__(
 }
 
 /// Reconstruct the `sender_i` args to [`__call_reducer__`] and [`__call_procedure__`] into an [`Identity`].
-fn reconstruct_sender_identity(sender_0: u64, sender_1: u64, sender_2: u64, sender_3: u64) -> Identity {
+fn reconstruct_sender_identity(
+    sender_0: u64,
+    sender_1: u64,
+    sender_2: u64,
+    sender_3: u64,
+) -> Identity {
     let sender = [sender_0, sender_1, sender_2, sender_3];
     let sender: [u8; 32] = bytemuck::must_cast(sender);
     Identity::from_byte_array(sender) // The LITTLE-ENDIAN constructor.
@@ -1519,7 +1575,9 @@ extern "C" fn __call_view_anon__(id: usize, args: BytesSource, sink: BytesSink) 
     let views = ANONYMOUS_VIEWS.get().unwrap();
     write_to_sink(
         sink,
-        &with_read_args(args, |args| views[id](AnonymousViewContext::default(), args)),
+        &with_read_args(args, |args| {
+            views[id](AnonymousViewContext::default(), args)
+        }),
     );
     2
 }
@@ -1750,7 +1808,12 @@ macro_rules! __make_register_reftype {
 
 #[cfg(feature = "unstable")]
 #[doc(hidden)]
-pub fn volatile_nonatomic_schedule_immediate<'de, A: Args<'de>, R: Reducer<'de, A>, R2: FnInfo<Invoke = ReducerFn>>(
+pub fn volatile_nonatomic_schedule_immediate<
+    'de,
+    A: Args<'de>,
+    R: Reducer<'de, A>,
+    R2: FnInfo<Invoke = ReducerFn>,
+>(
     _reducer: R,
     args: A,
 ) {
@@ -1768,8 +1831,12 @@ pub fn volatile_nonatomic_schedule_immediate<'de, A: Args<'de>, R: Reducer<'de, 
 pub(crate) fn read_bytes_source_as<T: DeserializeOwned + 'static>(source: BytesSource) -> T {
     let mut buf = IterBuf::take();
     read_bytes_source_into(source, &mut buf);
-    bsatn::from_slice::<T>(&buf)
-        .unwrap_or_else(|err| panic!("Failed to BSATN-deserialize `{}`: {err:#?}", std::any::type_name::<T>()))
+    bsatn::from_slice::<T>(&buf).unwrap_or_else(|err| {
+        panic!(
+            "Failed to BSATN-deserialize `{}`: {err:#?}",
+            std::any::type_name::<T>()
+        )
+    })
 }
 
 pub trait ExplicitNames {

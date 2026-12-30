@@ -104,7 +104,12 @@ fn heard(world: &World, reducer: &str) -> (Heard<u32>, usize) {
 fn notes(run: impl FnOnce()) -> Heard<&'static str> {
     NOTES.take();
     run();
-    let known = |text: String| *["", "+", "new"].iter().find(|known| **known == text).unwrap();
+    let known = |text: String| {
+        *["", "+", "new"]
+            .iter()
+            .find(|known| **known == text)
+            .unwrap()
+    };
     let notes = NOTES.take().into_iter();
     notes
         .map(|(before, after)| (before.map(known), after.map(known)))
@@ -119,7 +124,10 @@ fn a_saved_table_names_the_row_before_and_after_each_write() {
     let write = notes(|| world.call("only_write", 2));
     assert_eq!(write, [(Some(""), Some("+"))]);
     let replace = notes(|| world.call("replace_note", 1));
-    assert_eq!(replace, [(Some(""), None), (None, Some("new")), (Some("new"), None)]);
+    assert_eq!(
+        replace,
+        [(Some(""), None), (None, Some("new")), (Some("new"), None)]
+    );
 }
 
 #[test]
@@ -136,7 +144,10 @@ fn a_saved_table_names_no_row_when_any_can_be_another() {
 fn each_write_is_heard_once() {
     let world = World::open();
     assert_eq!(heard(&world, "watch_and_write"), (vec![(None, Some(0))], 1));
-    assert_eq!(heard(&world, "watch_and_write"), (vec![(Some(0), Some(1))], 1));
+    assert_eq!(
+        heard(&world, "watch_and_write"),
+        (vec![(Some(0), Some(1))], 1)
+    );
     assert_eq!(heard(&world, "only_write"), (vec![(Some(1), Some(2))], 1));
 }
 
@@ -145,7 +156,10 @@ fn a_write_from_outside_keeps_the_watchers() {
     let world = World::open();
     heard(&world, "watch_and_write");
     native::outside_write();
-    assert_eq!(heard(&world, "watch_and_write"), (vec![(Some(0), Some(1))], 1));
+    assert_eq!(
+        heard(&world, "watch_and_write"),
+        (vec![(Some(0), Some(1))], 1)
+    );
 }
 
 #[test]
@@ -154,7 +168,10 @@ fn a_patch_drops_the_old_watchers_and_the_rules_register_again() {
     heard(&world, "watch_and_write");
     native::drop_watchers();
     assert_eq!(heard(&world, "only_write"), (vec![], 0));
-    assert_eq!(heard(&world, "watch_and_write"), (vec![(Some(1), Some(2))], 1));
+    assert_eq!(
+        heard(&world, "watch_and_write"),
+        (vec![(Some(1), Some(2))], 1)
+    );
 }
 
 #[test]
@@ -162,7 +179,16 @@ fn another_world_on_the_same_thread_gets_its_own_watchers() {
     let first = World::open();
     heard(&first, "watch_and_write");
     let second = World::open();
-    assert_eq!(heard(&second, "watch_and_write"), (vec![(None, Some(0))], 1));
-    assert_eq!(heard(&first, "watch_and_write"), (vec![(Some(0), Some(1))], 1));
-    assert_eq!(heard(&second, "watch_and_write"), (vec![(Some(0), Some(1))], 1));
+    assert_eq!(
+        heard(&second, "watch_and_write"),
+        (vec![(None, Some(0))], 1)
+    );
+    assert_eq!(
+        heard(&first, "watch_and_write"),
+        (vec![(Some(0), Some(1))], 1)
+    );
+    assert_eq!(
+        heard(&second, "watch_and_write"),
+        (vec![(Some(0), Some(1))], 1)
+    );
 }

@@ -4,7 +4,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, ReturnType};
 
-pub(crate) fn handler_impl(args: TokenStream, original_function: &ItemFn) -> syn::Result<TokenStream> {
+pub(crate) fn handler_impl(
+    args: TokenStream,
+    original_function: &ItemFn,
+) -> syn::Result<TokenStream> {
     if !args.is_empty() {
         return Err(syn::Error::new_spanned(
             args,
@@ -26,7 +29,10 @@ pub(crate) fn handler_impl(args: TokenStream, original_function: &ItemFn) -> syn
         ));
     }
 
-    let arg_tys = typed_args.iter().map(|arg| arg.ty.as_ref()).collect::<Vec<_>>();
+    let arg_tys = typed_args
+        .iter()
+        .map(|arg| arg.ty.as_ref())
+        .collect::<Vec<_>>();
     let first_arg_ty = &arg_tys[0];
     let second_arg_ty = &arg_tys[1];
 
@@ -40,11 +46,17 @@ pub(crate) fn handler_impl(args: TokenStream, original_function: &ItemFn) -> syn
         }
     };
 
-    let internal_ident = syn::Ident::new(&format!("__spacetimedb_http_handler_{func_name}"), func_name.span());
+    let internal_ident = syn::Ident::new(
+        &format!("__spacetimedb_http_handler_{func_name}"),
+        func_name.span(),
+    );
     let mut inner_fn = original_function.clone();
     inner_fn.sig.ident = internal_ident.clone();
 
-    let register_describer_symbol = format!("__preinit__20_register_http_handler_{}", handler_name.value());
+    let register_describer_symbol = format!(
+        "__preinit__20_register_http_handler_{}",
+        handler_name.value()
+    );
 
     let lifetime_params = &original_function.sig.generics;
     let lifetime_where_clause = &lifetime_params.where_clause;
@@ -77,7 +89,10 @@ pub(crate) fn handler_impl(args: TokenStream, original_function: &ItemFn) -> syn
     })
 }
 
-pub(crate) fn router_impl(args: TokenStream, original_function: &ItemFn) -> syn::Result<TokenStream> {
+pub(crate) fn router_impl(
+    args: TokenStream,
+    original_function: &ItemFn,
+) -> syn::Result<TokenStream> {
     if !args.is_empty() {
         return Err(syn::Error::new_spanned(
             args,

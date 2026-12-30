@@ -1,6 +1,8 @@
 use crate::sats;
 use crate::sym;
-use crate::util::{check_duplicate, check_duplicate_msg, match_meta, native_test_utils_registration};
+use crate::util::{
+    check_duplicate, check_duplicate_msg, match_meta, native_test_utils_registration,
+};
 use core::slice;
 use heck::ToSnakeCase;
 use proc_macro2::{Span, TokenStream};
@@ -208,13 +210,18 @@ impl OutboxArg {
         let mut receiver_reducer = None;
 
         meta.parse_nested_meta(|meta| {
-            check_duplicate_msg(&receiver_reducer, &meta, "can only specify one outbox receiver reducer")?;
+            check_duplicate_msg(
+                &receiver_reducer,
+                &meta,
+                "can only specify one outbox receiver reducer",
+            )?;
             receiver_reducer = Some(meta.path);
             Ok(())
         })?;
 
-        let receiver_reducer = receiver_reducer
-            .ok_or_else(|| meta.error("must specify outbox receiver reducer: outbox(receiver::reducer)"))?;
+        let receiver_reducer = receiver_reducer.ok_or_else(|| {
+            meta.error("must specify outbox receiver reducer: outbox(receiver::reducer)")
+        })?;
         Ok(Self { receiver_reducer })
     }
 }
@@ -328,7 +335,8 @@ Did you mean to specify an `accessor` instead? Do so with `accessor = my_index`,
             });
             Ok(())
         })?;
-        let accessor = accessor.ok_or_else(|| meta.error("missing index accessor, e.g. `accessor = my_index`"))?;
+        let accessor = accessor
+            .ok_or_else(|| meta.error("missing index accessor, e.g. `accessor = my_index`"))?;
         let kind = algo.ok_or_else(|| {
             meta.error(
                 "missing index algorithm, e.g., `btree(columns = [col1, col2])`, \
@@ -362,15 +370,17 @@ Did you mean to specify an `accessor` instead? Do so with `accessor = my_index`,
 
     fn parse_btree(meta: ParseNestedMeta) -> syn::Result<IndexType> {
         let columns = Self::parse_columns(&meta)?;
-        let columns = columns
-            .ok_or_else(|| meta.error("must specify columns for btree index, e.g. `btree(columns = [col1, col2])`"))?;
+        let columns = columns.ok_or_else(|| {
+            meta.error("must specify columns for btree index, e.g. `btree(columns = [col1, col2])`")
+        })?;
         Ok(IndexType::BTree { columns })
     }
 
     fn parse_hash(meta: ParseNestedMeta) -> syn::Result<IndexType> {
         let columns = Self::parse_columns(&meta)?;
-        let columns = columns
-            .ok_or_else(|| meta.error("must specify columns for hash index, e.g. `hash(columns = [col1, col2])`"))?;
+        let columns = columns.ok_or_else(|| {
+            meta.error("must specify columns for hash index, e.g. `hash(columns = [col1, col2])`")
+        })?;
         Ok(IndexType::Hash { columns })
     }
 
@@ -388,8 +398,9 @@ Did you mean to specify an `accessor` instead? Do so with `accessor = my_index`,
             });
             Ok(())
         })?;
-        let column = column
-            .ok_or_else(|| meta.error("must specify the column for direct index, e.g. `direct(column = col1)`"))?;
+        let column = column.ok_or_else(|| {
+            meta.error("must specify the column for direct index, e.g. `direct(column = col1)`")
+        })?;
         Ok(IndexType::Direct { column })
     }
 
@@ -412,28 +423,44 @@ Did you mean to specify an `accessor` instead? Do so with `accessor = my_index`,
                 }
                 sym::direct => {
                     check_duplicate_msg(&kind, &meta, "index type specified twice")?;
-                    kind = Some(IndexType::Direct { column: field.clone() })
+                    kind = Some(IndexType::Direct {
+                        column: field.clone(),
+                    })
                 }
             });
             Ok(())
         })?;
-        let kind =
-            kind.ok_or_else(|| syn::Error::new_spanned(&attr.meta, "must specify kind of index (`btree` , `direct`)"))?;
+        let kind = kind.ok_or_else(|| {
+            syn::Error::new_spanned(
+                &attr.meta,
+                "must specify kind of index (`btree` , `direct`)",
+            )
+        })?;
 
         // Default accessor = field name if not provided
         let accessor = field.clone();
         Ok(IndexArg::new(accessor, kind, None))
     }
 
-    fn validate<'a>(&'a self, table_name: &str, cols: &'a [Column<'a>]) -> syn::Result<ValidatedIndex<'a>> {
+    fn validate<'a>(
+        &'a self,
+        table_name: &str,
+        cols: &'a [Column<'a>],
+    ) -> syn::Result<ValidatedIndex<'a>> {
         let find_column = |ident| find_column(cols, ident);
         let (kind, kind_str) = match &self.kind {
             IndexType::BTree { columns } => {
-                let cols = columns.iter().map(find_column).collect::<syn::Result<Vec<_>>>()?;
+                let cols = columns
+                    .iter()
+                    .map(find_column)
+                    .collect::<syn::Result<Vec<_>>>()?;
                 (ValidatedIndexType::BTree { cols }, "btree")
             }
             IndexType::Hash { columns } => {
-                let cols = columns.iter().map(find_column).collect::<syn::Result<Vec<_>>>()?;
+                let cols = columns
+                    .iter()
+                    .map(find_column)
+                    .collect::<syn::Result<Vec<_>>>()?;
                 (ValidatedIndexType::Hash { cols }, "hash")
             }
             IndexType::Direct { column } => {
@@ -454,7 +481,10 @@ Did you mean to specify an `accessor` instead? Do so with `accessor = my_index`,
             // It's slightly unnerving that we just trust that component to generate this format correctly,
             // but what can you do.
             let cols = kind.columns();
-            let cols = cols.iter().map(|col| col.ident.to_string()).collect::<Vec<_>>();
+            let cols = cols
+                .iter()
+                .map(|col| col.ident.to_string())
+                .collect::<Vec<_>>();
             let cols = cols.join("_");
             format!("{table_name}_{cols}_idx_{kind_str}")
         };
@@ -641,10 +671,16 @@ impl ValidatedIndex<'_> {
         let col_tys = cols.iter().map(|c| c.ty);
 
         let (handle_ty, doc_type, kind_doc) = match &self.kind {
-            ValidatedIndexType::BTree { .. } => (flavor.range(), flavor.range_doc_typename(), "B-tree"),
+            ValidatedIndexType::BTree { .. } => {
+                (flavor.range(), flavor.range_doc_typename(), "B-tree")
+            }
             // Should be unreachable, but we might as well include this.
-            ValidatedIndexType::Direct { .. } => (flavor.range(), flavor.range_doc_typename(), "Direct"),
-            ValidatedIndexType::Hash { .. } => (flavor.point(), flavor.point_doc_typename(), "Hash"),
+            ValidatedIndexType::Direct { .. } => {
+                (flavor.range(), flavor.range_doc_typename(), "Direct")
+            }
+            ValidatedIndexType::Hash { .. } => {
+                (flavor.point(), flavor.point_doc_typename(), "Hash")
+            }
         };
         let mut doc = format!(
             "Gets the `{index_ident}` [`{doc_type}`][spacetimedb::{doc_type}] as defined \
@@ -806,7 +842,8 @@ where
 }
 
 fn find_column<'a, 'b>(cols: &'a [Column<'b>], name: &Ident) -> syn::Result<&'a Column<'b>> {
-    try_find_column(cols, name).ok_or_else(|| syn::Error::new(name.span(), "not a column of the table"))
+    try_find_column(cols, name)
+        .ok_or_else(|| syn::Error::new(name.span(), "not a column of the table"))
 }
 
 enum ColumnAttr {
@@ -860,7 +897,9 @@ fn parse_param_attr(attr: &syn::Attribute) -> syn::Result<Ident> {
         });
         Ok(())
     })?;
-    name.ok_or_else(|| syn::Error::new_spanned(&attr.meta, "expected `#[param(name = parameter_name)]`"))
+    name.ok_or_else(|| {
+        syn::Error::new_spanned(&attr.meta, "expected `#[param(name = parameter_name)]`")
+    })
 }
 
 fn parse_default_attr(attr: &syn::Attribute, ident: &Ident) -> syn::Result<ColumnAttr> {
@@ -902,15 +941,22 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
     let query_ix_cols_struct = format_ident!("{}IxCols", original_struct_ident);
     let table_name = table_ident.unraw().to_string();
     let sats::SatsTypeData::Product(fields) = &sats_ty.data else {
-        return Err(syn::Error::new(Span::call_site(), "spacetimedb table must be a struct"));
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "spacetimedb table must be a struct",
+        ));
     };
 
     for param in &item.generics.params {
         let err = |msg| syn::Error::new_spanned(param, msg);
         match param {
             syn::GenericParam::Lifetime(_) => {}
-            syn::GenericParam::Type(_) => return Err(err("type parameters are not allowed on tables")),
-            syn::GenericParam::Const(_) => return Err(err("const parameters are not allowed on tables")),
+            syn::GenericParam::Type(_) => {
+                return Err(err("type parameters are not allowed on tables"));
+            }
+            syn::GenericParam::Const(_) => {
+                return Err(err("const parameters are not allowed on tables"));
+            }
         }
     }
 
@@ -998,7 +1044,11 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
             ident: field_ident,
             vis: field.vis,
             ty: field.ty,
-            param_name: param_name.as_ref().unwrap_or(field_ident).unraw().to_string(),
+            param_name: param_name
+                .as_ref()
+                .unwrap_or(field_ident)
+                .unraw()
+                .to_string(),
             default_value,
         };
 
@@ -1009,7 +1059,11 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
             sequenced_columns.push(column.clone());
         }
         if let Some(span) = primary_key {
-            check_duplicate_msg(&primary_key_column, span, "can only have one primary key per table")?;
+            check_duplicate_msg(
+                &primary_key_column,
+                span,
+                "can only have one primary key per table",
+            )?;
             primary_key_column = Some(column.clone());
         }
         if let Some(span) = target {
@@ -1104,7 +1158,14 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
     let index_marker_types: Vec<_> = indices
         .iter()
         .enumerate()
-        .map(|(ordinal, index)| index.marker_type(ordinal, vis, &tablehandle_ident, primary_key_column.as_ref()))
+        .map(|(ordinal, index)| {
+            index.marker_type(
+                ordinal,
+                vis,
+                &tablehandle_ident,
+                primary_key_column.as_ref(),
+            )
+        })
         .collect();
 
     // Generate `integrate_generated_columns`
@@ -1394,8 +1455,12 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
         }
     };
 
-    let explicit_names_impl =
-        generate_explicit_names_impl(&table_name, &tablehandle_ident, &explicit_table_name, &indices);
+    let explicit_names_impl = generate_explicit_names_impl(
+        &table_name,
+        &tablehandle_ident,
+        &explicit_table_name,
+        &indices,
+    );
 
     let register_describer_symbol = format!("__preinit__20_register_describer_{table_ident}");
 

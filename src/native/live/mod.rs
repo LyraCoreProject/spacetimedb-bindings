@@ -44,7 +44,10 @@ pub trait LiveTable: Sized + 'static {
     {
         bsatn::to_vec(a).unwrap() == bsatn::to_vec(b).unwrap()
     }
-    fn generate(row: &mut Self::Row, next: &mut dyn FnMut(u16) -> Result<i128, Errno>) -> Result<(), Errno>
+    fn generate(
+        row: &mut Self::Row,
+        next: &mut dyn FnMut(u16) -> Result<i128, Errno>,
+    ) -> Result<(), Errno>
     where
         Self: Table;
 }
@@ -256,11 +259,18 @@ impl Store {
 
     /// The sum of the revisions of all tables.
     pub fn revision(&self) -> u64 {
-        self.tables.iter().flatten().map(|table| table.revision()).sum()
+        self.tables
+            .iter()
+            .flatten()
+            .map(|table| table.revision())
+            .sum()
     }
 
     pub fn watch(&mut self, id: usize, changed: Watcher) {
-        self.tables[id].as_mut().expect("unbound table handle").watch(changed);
+        self.tables[id]
+            .as_mut()
+            .expect("unbound table handle")
+            .watch(changed);
     }
 
     pub(crate) fn unwatch(&mut self) {
@@ -279,12 +289,7 @@ impl Store {
         self.edit(id, Mutation::Clear, &mut |_| unreachable!())
     }
 
-    pub fn edit(
-        &mut self,
-        id: usize,
-        op: Mutation<'_>,
-        next: &mut Next<'_>,
-    ) -> Result<u64, Errno> {
+    pub fn edit(&mut self, id: usize, op: Mutation<'_>, next: &mut Next<'_>) -> Result<u64, Errno> {
         let table = self
             .tables
             .get_mut(id)

@@ -4,7 +4,8 @@
 
 #[test]
 fn deptree_snapshot() -> std::io::Result<()> {
-    let cmd_common = "cargo tree -p spacetimedb -e no-dev --color never --target wasm32-unknown-unknown";
+    let cmd_common =
+        "cargo tree -p spacetimedb -e no-dev --color never --target wasm32-unknown-unknown";
     let cmd = &format!("{cmd_common} -f {{lib}}");
     let deps_tree = run_cmd(cmd);
     let all_deps = run_cmd(&format!("{cmd_common} --prefix none --no-dedupe"));
@@ -36,12 +37,18 @@ fn serde_json_arbitrary_precision_feature_boundaries() {
     // The CLI opts into it because `spacetime subscribe` reformats JSON rows
     // through `serde_json::Value`; without arbitrary precision, large SATS
     // integers like `ConnectionId` can be rounded before typed deserialization.
-    assert_serde_json_arbitrary_precision("cargo tree -p spacetimedb-cli -e features,no-dev -i serde_json", true);
+    assert_serde_json_arbitrary_precision(
+        "cargo tree -p spacetimedb-cli -e features,no-dev -i serde_json",
+        true,
+    );
     assert_serde_json_arbitrary_precision(
         "cargo tree -p spacetimedb -e features,no-dev --target wasm32-unknown-unknown -i serde_json",
         false,
     );
-    assert_serde_json_arbitrary_precision("cargo tree -p spacetimedb-sdk -e features,no-dev -i serde_json", false);
+    assert_serde_json_arbitrary_precision(
+        "cargo tree -p spacetimedb-sdk -e features,no-dev -i serde_json",
+        false,
+    );
     assert_serde_json_arbitrary_precision(
         "cargo tree -p spacetimedb-sdk -e features,no-dev --features browser --target wasm32-unknown-unknown -i serde_json",
         false,

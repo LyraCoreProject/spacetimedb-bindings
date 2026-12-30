@@ -1,5 +1,8 @@
 use crate::sym;
-use crate::util::{check_duplicate, check_duplicate_msg, ident_to_litstr, match_meta, native_test_utils_registration};
+use crate::util::{
+    check_duplicate, check_duplicate_msg, ident_to_litstr, match_meta,
+    native_test_utils_registration,
+};
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::parse::Parser as _;
@@ -21,8 +24,10 @@ enum LifecycleReducer {
 }
 impl LifecycleReducer {
     fn to_lifecycle_value(&self) -> Option<TokenStream> {
-        let (Self::Init(span) | Self::ClientConnected(span) | Self::ClientDisconnected(span) | Self::Update(span)) =
-            *self;
+        let (Self::Init(span)
+        | Self::ClientConnected(span)
+        | Self::ClientDisconnected(span)
+        | Self::Update(span)) = *self;
         let name = match self {
             Self::Init(_) => "Init",
             Self::ClientConnected(_) => "OnConnect",
@@ -39,7 +44,11 @@ impl ReducerArgs {
         let mut args = Self::default();
         syn::meta::parser(|meta| {
             let mut set_lifecycle = |kind: fn(Span) -> _| -> syn::Result<()> {
-                check_duplicate_msg(&args.lifecycle, &meta, "already specified a lifecycle reducer kind")?;
+                check_duplicate_msg(
+                    &args.lifecycle,
+                    &meta,
+                    "already specified a lifecycle reducer kind",
+                )?;
                 args.lifecycle = Some(kind(meta.path.span()));
                 Ok(())
             };
@@ -66,7 +75,10 @@ impl ReducerArgs {
     }
 }
 
-pub(crate) fn assert_only_lifetime_generics(original_function: &ItemFn, function_kind_plural: &str) -> syn::Result<()> {
+pub(crate) fn assert_only_lifetime_generics(
+    original_function: &ItemFn,
+    function_kind_plural: &str,
+) -> syn::Result<()> {
     for param in &original_function.sig.generics.params {
         let err = |msg| syn::Error::new_spanned(param, msg);
         match param {
@@ -99,7 +111,10 @@ pub(crate) fn extract_typed_args(original_function: &ItemFn) -> syn::Result<Vec<
         .collect()
 }
 
-pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn::Result<TokenStream> {
+pub(crate) fn reducer_impl(
+    args: ReducerArgs,
+    original_function: &ItemFn,
+) -> syn::Result<TokenStream> {
     let func_name = &original_function.sig.ident;
     let vis = &original_function.vis;
 
@@ -107,7 +122,10 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
 
     assert_only_lifetime_generics(original_function, "reducers")?;
 
-    let lifecycle = args.lifecycle.iter().filter_map(|lc| lc.to_lifecycle_value());
+    let lifecycle = args
+        .lifecycle
+        .iter()
+        .filter_map(|lc| lc.to_lifecycle_value());
     let on_result_outbox = args.on_result.as_ref().map(|path| {
         let accessor = &path.segments.last().unwrap().ident;
         quote!(
@@ -126,7 +144,8 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
 
     let explicit_name = args.name.as_ref();
 
-    let generate_explicit_names = generate_explicit_names_impl(&reducer_name.value(), func_name, explicit_name);
+    let generate_explicit_names =
+        generate_explicit_names_impl(&reducer_name.value(), func_name, explicit_name);
 
     // Extract all function parameter names.
     let opt_arg_names = typed_args.iter().map(|arg| {
@@ -138,7 +157,10 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
         }
     });
 
-    let arg_tys = typed_args.iter().map(|arg| arg.ty.as_ref()).collect::<Vec<_>>();
+    let arg_tys = typed_args
+        .iter()
+        .map(|arg| arg.ty.as_ref())
+        .collect::<Vec<_>>();
     let first_arg_ty = arg_tys.first().into_iter();
     let rest_arg_tys = arg_tys.iter().skip(1);
 
@@ -149,7 +171,8 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
     }
     .into_iter();
 
-    let register_describer_symbol = format!("__preinit__20_register_describer_{}", reducer_name.value());
+    let register_describer_symbol =
+        format!("__preinit__20_register_describer_{}", reducer_name.value());
 
     let lt_params = &original_function.sig.generics;
     let lt_where_clause = &lt_params.where_clause;

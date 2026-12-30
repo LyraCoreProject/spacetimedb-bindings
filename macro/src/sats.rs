@@ -6,7 +6,7 @@ extern crate core;
 extern crate proc_macro;
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned, ToTokens};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::punctuated::Pair;
 use syn::spanned::Spanned;
 use syn::{LitStr, Token};
@@ -79,9 +79,17 @@ pub(crate) fn sats_type_from_derive(
             });
             SatsTypeData::Sum(variants.collect::<syn::Result<Vec<_>>>()?)
         }
-        syn::Data::Union(u) => return Err(syn::Error::new(u.union_token.span, "unions not supported")),
+        syn::Data::Union(u) => {
+            return Err(syn::Error::new(u.union_token.span, "unions not supported"));
+        }
     };
-    extract_sats_type(&input.ident, &input.generics, &input.attrs, data, crate_fallback)
+    extract_sats_type(
+        &input.ident,
+        &input.generics,
+        &input.attrs,
+        data,
+        crate_fallback,
+    )
 }
 
 fn is_repr_c(attrs: &[syn::Attribute]) -> bool {
@@ -263,10 +271,12 @@ fn add_type_bounds(generics: &mut syn::Generics, trait_bound: &TokenStream) {
             continue;
         };
         let param_name = &param.ident;
-        let where_clause = generics.where_clause.get_or_insert_with(|| syn::WhereClause {
-            where_token: Default::default(),
-            predicates: Default::default(),
-        });
+        let where_clause = generics
+            .where_clause
+            .get_or_insert_with(|| syn::WhereClause {
+                where_token: Default::default(),
+                predicates: Default::default(),
+            });
         where_clause
             .predicates
             .push(syn::parse_quote!(#param_name: #trait_bound));
@@ -306,7 +316,10 @@ fn extract_repr_c_primitive<'a>(ty: &'a SatsType) -> Option<Vec<&'a syn::Ident>>
     let mut field_tys = Vec::with_capacity(fields.len());
     for field in fields {
         if let syn::Type::Path(ty) = &field.ty {
-            let ident = ty.path.get_ident().filter(|ident| PRIM_TY.iter().any(|p| ident == p))?;
+            let ident = ty
+                .path
+                .get_ident()
+                .filter(|ident| PRIM_TY.iter().any(|p| ident == p))?;
             field_tys.push(ident);
         } else {
             return None;
@@ -373,7 +386,9 @@ pub(crate) fn derive_deserialize(ty: &SatsType<'_>) -> TokenStream {
             let strings = fields.iter().map(|f| f.name.as_deref().unwrap());
             let index = (0..fields.len()).map(syn::Index::from).collect::<Vec<_>>();
             // An error about the type of a field points at that field.
-            let next = fields.iter().map(|f| syn::Ident::new("next", Span::call_site().located_at(f.ty.span())));
+            let next = fields
+                .iter()
+                .map(|f| syn::Ident::new("next", Span::call_site().located_at(f.ty.span())));
             quote! {
                 #[allow(clippy::all)]
                 const _: () = {
@@ -620,13 +635,13 @@ fn variant_data(variant: &syn::Variant) -> syn::Result<Option<(syn::Member, &syn
             return Err(syn::Error::new_spanned(
                 &variant.fields,
                 "must be a unit variant or a newtype variant",
-            ))
+            ));
         }
         syn::Fields::Unnamed(f) if f.unnamed.len() != 1 => {
             return Err(syn::Error::new_spanned(
                 &variant.fields,
                 "must be a unit variant or a newtype variant",
-            ))
+            ));
         }
         syn::Fields::Unnamed(f) => &f.unnamed[0],
         syn::Fields::Unit => return Ok(None),

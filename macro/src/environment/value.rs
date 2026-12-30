@@ -40,7 +40,11 @@ pub(crate) fn derive(item: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
         let mut value: Option<LitStr> = None;
-        for attr in variant.attrs.iter().filter(|attr| attr.path().is_ident("env")) {
+        for attr in variant
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("env"))
+        {
             attr.parse_nested_meta(|meta| {
                 if !meta.path.is_ident("value") || value.is_some() {
                     return Err(meta.error("expected one value = \"literal\" mapping"));
@@ -49,10 +53,15 @@ pub(crate) fn derive(item: DeriveInput) -> syn::Result<TokenStream> {
                 Ok(())
             })?;
             if value.is_none() {
-                return Err(syn::Error::new_spanned(attr, "expected value = \"literal\" mapping"));
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "expected value = \"literal\" mapping",
+                ));
             }
         }
-        let value = value.unwrap_or_else(|| LitStr::new(&variant.ident.unraw().to_string(), variant.ident.span()));
+        let value = value.unwrap_or_else(|| {
+            LitStr::new(&variant.ident.unraw().to_string(), variant.ident.span())
+        });
         if value.value().len() > 8192 {
             return Err(syn::Error::new_spanned(
                 value,
@@ -73,7 +82,9 @@ pub(crate) fn derive(item: DeriveInput) -> syn::Result<TokenStream> {
             quote!(::spacetimedb::spacetimedb_lib::db::raw_def::v10::RawEnvVarTypeV10::StringLiteral(#value.into()))
         }
         values => quote!(
-            ::spacetimedb::spacetimedb_lib::db::raw_def::v10::RawEnvVarTypeV10::Union(::std::vec![#(#values.into()),*])
+            ::spacetimedb::spacetimedb_lib::db::raw_def::v10::RawEnvVarTypeV10::Union(
+                ::std::vec![#(#values.into()),*]
+            )
         ),
     };
     let ident = &item.ident;
@@ -167,13 +178,15 @@ mod tests {
             assert!(derive(syn::parse2(input).unwrap()).is_err());
         }
         let oversized = LitStr::new(&"é".repeat(4097), proc_macro2::Span::call_site());
-        assert!(derive(syn::parse_quote!(
-            enum Value {
-                #[env(value = #oversized)]
-                Item,
-            }
-        ))
-        .is_err());
+        assert!(
+            derive(syn::parse_quote!(
+                enum Value {
+                    #[env(value = #oversized)]
+                    Item,
+                }
+            ))
+            .is_err()
+        );
         let variants = (0..257).map(|n| quote::format_ident!("V{n}"));
         assert!(derive(syn::parse_quote!(enum Value { #(#variants),* })).is_err());
     }

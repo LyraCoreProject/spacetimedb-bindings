@@ -64,7 +64,13 @@ impl log::Log for Logger {
         #[cfg(not(target_arch = "wasm32"))]
         crate::native::log(level as u8, buf);
         #[cfg(target_arch = "wasm32")]
-        sys::console_log(level, Some(record.target()), record.file(), record.line(), buf);
+        sys::console_log(
+            level,
+            Some(record.target()),
+            record.file(),
+            record.line(),
+            buf,
+        );
 
         // If we allocated above `MAX_BUF_SIZE`, make sure we shrink below it.
         buf.shrink_to(MAX_BUF_SIZE);

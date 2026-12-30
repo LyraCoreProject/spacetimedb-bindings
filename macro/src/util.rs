@@ -1,8 +1,8 @@
 use proc_macro::TokenStream as StdTokenStream;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::parse::Parse;
 use syn::Ident;
+use syn::parse::Parse;
 
 /// Parses `item`, passing it and `args` to `f`,
 /// which should return only whats newly added, excluding the `item`.
@@ -25,7 +25,9 @@ pub(crate) fn cvt_attr<Item: Parse + quote::ToTokens>(
 /// Run `f`, converting `Err` returns into a compile error.
 ///
 /// This helper allows code within the closure `f` to use `?` for early return.
-pub(crate) fn ok_or_compile_error<Res: Into<StdTokenStream>>(f: impl FnOnce() -> syn::Result<Res>) -> StdTokenStream {
+pub(crate) fn ok_or_compile_error<Res: Into<StdTokenStream>>(
+    f: impl FnOnce() -> syn::Result<Res>,
+) -> StdTokenStream {
     match f() {
         Ok(ok) => ok.into(),
         Err(e) => e.into_compile_error().into(),

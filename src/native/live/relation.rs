@@ -41,6 +41,7 @@ pub struct Relation {
     count: u64,
     revision: u64,
     watch: Vec<Watcher>,
+    events: Vec<AnyRow>,
 }
 
 impl Relation {
@@ -73,7 +74,12 @@ impl Relation {
             count: 0,
             revision: 0,
             watch: Vec::new(),
+            events: Vec::new(),
         }
+    }
+
+    pub fn append(&mut self, row: AnyRow) {
+        self.events.push(row);
     }
 
     pub fn count(&self) -> u64 {
@@ -126,7 +132,9 @@ impl Relation {
     /// [`Self::find`] with [`Key::number`] in a unique index.
     #[inline]
     pub fn find_number(&self, index: usize, number: u64) -> Option<&AnyRow> {
-        self.indexes[index].find_number(number).map(|entry| &entry.1)
+        self.indexes[index]
+            .find_number(number)
+            .map(|entry| &entry.1)
     }
 
     pub fn scan(&self, index: usize, query: Query) -> Result<Entries, Errno> {
@@ -446,10 +454,14 @@ impl Relation {
         for slot in self.inserts.rows() {
             send(change, self.rows[slot].value.as_ref().unwrap());
         }
+        for row in &self.events {
+            send(change, row);
+        }
     }
 
     pub(super) fn finish(&mut self, commit: bool) {
         if self.kind.event {
+            self.events.clear();
             for index in &mut self.indexes {
                 index.clear();
             }

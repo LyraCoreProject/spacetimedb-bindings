@@ -12,7 +12,12 @@ unsafe extern "C" fn scan(_: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> a
     unsafe { (rows.row)(rows.ctx, row.as_slice().into(), [].as_slice().into()) }
 }
 
-unsafe extern "C" fn edit(_: abi::Handle, _: abi::Edit, generated: abi::Sink, count: *mut u64) -> abi::Status {
+unsafe extern "C" fn edit(
+    _: abi::Handle,
+    _: abi::Edit,
+    generated: abi::Sink,
+    count: *mut u64,
+) -> abi::Status {
     unsafe {
         count.write(1);
         (generated.write)(generated.ctx, [].as_slice().into())
@@ -76,7 +81,12 @@ impl World {
                 .collect::<Vec<_>>()
         };
         let tables = Registry::load().unwrap().tables();
-        let indexes = bind(tables.iter().flat_map(|table| &table.stored_indexes).collect());
+        let indexes = bind(
+            tables
+                .iter()
+                .flat_map(|table| &table.stored_indexes)
+                .collect(),
+        );
         let tables = bind(tables.iter().map(|table| &table.stored_name).collect());
         let open = abi::Open {
             identity: [0; 32],
@@ -111,7 +121,12 @@ impl World {
     }
 
     fn run(&self, reducer: &str, id: u32) {
-        let mut reducers = Registry::load().unwrap().schema().reducers().unwrap().iter();
+        let mut reducers = Registry::load()
+            .unwrap()
+            .schema()
+            .reducers()
+            .unwrap()
+            .iter();
         let reducer = reducers.position(|known| known.source_name.as_ref() == reducer);
         let call = abi::Call {
             reducer: reducer.unwrap() as u32,

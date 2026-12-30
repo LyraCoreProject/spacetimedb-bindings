@@ -119,7 +119,7 @@ use proc_macro::TokenStream as StdTokenStream;
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::time::Duration;
-use syn::{parse::ParseStream, Attribute};
+use syn::{Attribute, parse::ParseStream};
 use syn::{ItemConst, ItemFn};
 use util::{cvt_attr, native_test_utils_registration, ok_or_compile_error};
 
@@ -263,7 +263,8 @@ fn parse_duration(input: ParseStream) -> syn::Result<Duration> {
     } else {
         return Err(lookahead.error());
     };
-    humantime::parse_duration(&s).map_err(|e| syn::Error::new(span, format_args!("can't parse as duration: {e}")))
+    humantime::parse_duration(&s)
+        .map_err(|e| syn::Error::new(span, format_args!("can't parse as duration: {e}")))
 }
 
 /// A helper for the common bits of the derive macros.

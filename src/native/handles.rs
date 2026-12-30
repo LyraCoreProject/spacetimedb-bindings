@@ -76,7 +76,10 @@ pub fn datastore_clear(id: TableId) -> Result<u64, Errno> {
         if bound.live {
             a.world.store.clear(slot)
         } else {
-            let count = a.edit(slot, abi::CLEAR, Scan::All, &[]).map(|r| r.0).map_err(errno);
+            let count = a
+                .edit(slot, abi::CLEAR, Scan::All, &[])
+                .map(|r| r.0)
+                .map_err(errno);
             let bound = &mut a.world.tables[slot];
             bound.tell(None, None);
             if let Some(held) = &mut bound.held {
@@ -113,7 +116,10 @@ fn slot_is_empty(slot: usize) -> bool {
 
 fn is_empty(a: &Active<'_>, slot: usize) -> bool {
     let empty = a.world.store.empty[slot];
-    debug_assert!(!empty || count_slot(a, slot) == Ok(0), "table {slot} has rows");
+    debug_assert!(
+        !empty || count_slot(a, slot) == Ok(0),
+        "table {slot} has rows"
+    );
     empty
 }
 
@@ -194,7 +200,10 @@ fn point(
             }
             (bound.kind.saved)(row)
         };
-        let scan = Scan::Point { index, key: &bytes() };
+        let scan = Scan::Point {
+            index,
+            key: &bytes(),
+        };
         let rows = a.ctx.scan(bound.id, scan, bound.kind.page, decode);
         (rows.expect("saved table lookup failed"), size.get())
     });
@@ -213,7 +222,14 @@ pub fn find_shared<T: Table>(index: usize, key: &impl Serialize) -> Option<Rc<T:
     // A larger key is no number, and to build one costs time.
     let number = (size_of_val(key) <= 8).then(|| Key::from(key).number());
     let bytes = || IterBuf::serialize(key).unwrap();
-    find_row(T::slot(), index, number.flatten(), &|| Key::from(key), &bytes).map(typed)
+    find_row(
+        T::slot(),
+        index,
+        number.flatten(),
+        &|| Key::from(key),
+        &bytes,
+    )
+    .map(typed)
 }
 
 /// Most keys are a `number`, which goes in registers. Only a read of the engine needs the bytes.
@@ -384,6 +400,17 @@ pub fn write_shared<T: Table>(row: T::Row, index: Option<usize>) -> Result<Rc<T:
     write_row(T::slot(), Rc::new(row), index).map(typed)
 }
 
+/// TRIAL with the letter p: an event row gets no id, no index and no edit entry.
+fn plain_events() -> bool {
+    thread_local!(static ON: std::cell::Cell<u8> = const { std::cell::Cell::new(2) });
+    let mut on = ON.get();
+    if on == 2 {
+        on = std::env::var("TRIAL").is_ok_and(|text| text.contains('p')) as u8;
+        ON.set(on);
+    }
+    on == 1
+}
+
 /// Inserts the row, or updates the one with the same key in the unique index.
 fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRow, Errno> {
     with(|a| {
@@ -391,7 +418,13 @@ fn write_row(slot: usize, mut row: AnyRow, index: Option<usize>) -> Result<AnyRo
         let kind = bound.kind;
         let own = Rc::get_mut(&mut row).expect("a new row");
         if bound.live {
-            (kind.generate)(own, &mut |column| a.ctx.next(bound.id, column).map_err(errno))?;
+            if kind.event && index.is_none() && plain_events() {
+                a.world.store.table_mut(slot).append(row.clone());
+                return Ok(row);
+            }
+            (kind.generate)(own, &mut |column| {
+                a.ctx.next(bound.id, column).map_err(errno)
+            })?;
             let table = a.world.store.table_mut(slot);
             return match index {
                 Some(n) => table.update(n, row),

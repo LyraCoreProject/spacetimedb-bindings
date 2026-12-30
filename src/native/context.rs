@@ -34,8 +34,17 @@ impl Context<'_> {
 
 pub trait Module: Sized + 'static {
     fn describe() -> RawModuleDef;
-    fn open(identity: [u8; 32], tables: &[abi::Binding], indexes: &[abi::Binding]) -> Result<Self, abi::Status>;
-    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError>;
+    fn open(
+        identity: [u8; 32],
+        tables: &[abi::Binding],
+        indexes: &[abi::Binding],
+    ) -> Result<Self, abi::Status>;
+    fn call(
+        &mut self,
+        ctx: &mut Context<'_>,
+        id: u32,
+        args: &[u8],
+    ) -> Result<Option<Vec<u8>>, CallError>;
     fn prepare(
         &mut self,
         emit: &mut dyn FnMut(Table, u32, &[u8]) -> Result<(), abi::Status>,
@@ -47,9 +56,18 @@ pub trait Module: Sized + 'static {
         scan: &abi::Scan,
         visit: &mut dyn FnMut(&[u8]) -> Result<(), abi::Status>,
     ) -> Result<(), abi::Status>;
-    fn edit(&mut self, kind: u32, scan: &abi::Scan, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status>;
+    fn edit(
+        &mut self,
+        kind: u32,
+        scan: &abi::Scan,
+        row: &[u8],
+    ) -> Result<(u64, Vec<u8>), abi::Status>;
     fn count(&self, table: Table) -> Result<u64, abi::Status>;
-    fn import<'a>(&mut self, _: Table, _: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
+    fn import<'a>(
+        &mut self,
+        _: Table,
+        _: impl ExactSizeIterator<Item = &'a [u8]>,
+    ) -> Result<(), abi::Status> {
         Err(abi::FAILURE)
     }
     /// The Host itself wrote to this saved table since the last call.
@@ -121,7 +139,12 @@ unsafe fn outside_write<M: Module>(world: abi::Handle, table: Table) {
     unsafe { &mut (*world.cast::<Instance<M>>()).module }.outside_write(table);
 }
 
-unsafe fn import<M: Module>(world: abi::Handle, table: Table, bytes: &[u8], ends: &[usize]) -> Result<(), abi::Status> {
+unsafe fn import<M: Module>(
+    world: abi::Handle,
+    table: Table,
+    bytes: &[u8],
+    ends: &[usize],
+) -> Result<(), abi::Status> {
     let module = unsafe { &mut (*world.cast::<Instance<M>>()).module };
     let mut start = 0;
     let rows = ends.iter().map(|&end| {
@@ -155,7 +178,10 @@ unsafe extern "C" fn open<M: Module>(args: *const abi::Open, out: *mut abi::Hand
 
 // Only the explicit reducer trap can use the ordinary failure path. The outer ABI guard
 // must still see every unexpected unwind, including a panic in a table or a callback.
-fn dispatch(f: impl FnOnce() -> abi::Status, log: impl FnOnce(&str) -> Result<(), abi::Status>) -> abi::Status {
+fn dispatch(
+    f: impl FnOnce() -> abi::Status,
+    log: impl FnOnce(&str) -> Result<(), abi::Status>,
+) -> abi::Status {
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(status) => status,
@@ -166,7 +192,11 @@ fn dispatch(f: impl FnOnce() -> abi::Status, log: impl FnOnce(&str) -> Result<()
     }
 }
 
-unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call, out: abi::Sink) -> abi::Status {
+unsafe extern "C" fn call<M: Module>(
+    world: abi::Handle,
+    args: *const abi::Call,
+    out: abi::Sink,
+) -> abi::Status {
     catch(|| {
         let call = unsafe { &*args };
         let mut ctx = Context {
@@ -181,13 +211,21 @@ unsafe extern "C" fn call<M: Module>(world: abi::Handle, args: *const abi::Call,
                 Ok(None) => abi::OK,
                 Ok(Some(value)) => unsafe { (out.write)(out.ctx, value.as_slice().into()) },
                 Err(CallError::UnknownReducer(_) | CallError::InvalidArguments(_)) => abi::FAILURE,
-                Err(CallError::User(error)) => match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
-                    abi::OK => abi::USER,
-                    status => status,
-                },
+                Err(CallError::User(error)) => {
+                    match unsafe { (out.write)(out.ctx, error.as_bytes().into()) } {
+                        abi::OK => abi::USER,
+                        status => status,
+                    }
+                }
             },
             |message| {
-                check(unsafe { (host.log)(host.ctx, crate::sys::LogLevel::Panic as u8, message.as_bytes().into()) })
+                check(unsafe {
+                    (host.log)(
+                        host.ctx,
+                        crate::sys::LogLevel::Panic as u8,
+                        message.as_bytes().into(),
+                    )
+                })
             },
         )
     })
@@ -197,7 +235,9 @@ unsafe extern "C" fn prepare<M: Module>(world: abi::Handle, sink: abi::Changes) 
     catch(|| {
         let world = unsafe { &mut (*world.cast::<Instance<M>>()).module };
         world
-            .prepare(&mut |table, kind, row| check(unsafe { (sink.emit)(sink.ctx, table.0, kind, row.into()) }))
+            .prepare(&mut |table, kind, row| {
+                check(unsafe { (sink.emit)(sink.ctx, table.0, kind, row.into()) })
+            })
             .err()
             .unwrap_or(abi::OK)
     })
@@ -224,7 +264,11 @@ unsafe extern "C" fn close<M: Module>(world: abi::Handle) -> abi::Status {
     })
 }
 
-unsafe extern "C" fn scan<M: Module>(world: abi::Handle, scan: abi::Scan, rows: abi::Rows) -> abi::Status {
+unsafe extern "C" fn scan<M: Module>(
+    world: abi::Handle,
+    scan: abi::Scan,
+    rows: abi::Rows,
+) -> abi::Status {
     catch(|| {
         let world = unsafe { &(*world.cast::<Instance<M>>()).module };
         world
@@ -258,7 +302,11 @@ unsafe extern "C" fn edit<M: Module>(
     })
 }
 
-unsafe extern "C" fn count<M: Module>(world: abi::Handle, table: u32, count: *mut u64) -> abi::Status {
+unsafe extern "C" fn count<M: Module>(
+    world: abi::Handle,
+    table: u32,
+    count: *mut u64,
+) -> abi::Status {
     catch(
         || match unsafe { &(*world.cast::<Instance<M>>()).module }.count(Table(table)) {
             Ok(n) => {
@@ -284,7 +332,10 @@ fn only_an_explicit_reducer_trap_rolls_back_without_a_fence() {
     });
     assert_eq!(status, abi::FAILURE);
     assert_eq!(log, "abort this call");
-    assert_eq!(catch(|| dispatch(|| panic!("fault"), |_| Ok(()))), abi::PANIC);
+    assert_eq!(
+        catch(|| dispatch(|| panic!("fault"), |_| Ok(()))),
+        abi::PANIC
+    );
     assert_eq!(
         catch(|| dispatch(|| crate::trap("error"), |_| Err(abi::PANIC))),
         abi::PANIC

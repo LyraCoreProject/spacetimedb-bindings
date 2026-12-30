@@ -203,8 +203,16 @@ pub fn answer(
     if let Some(rows) = held.kept.get(&key).cloned() {
         #[cfg(debug_assertions)]
         {
-            let bytes = |rows: &[AnyRow]| rows.iter().map(|row| kind.bytes(&**row)).collect::<Vec<_>>();
-            assert!(bytes(&rows) == bytes(&read(a).0), "stale rows of {}", kind.name);
+            let bytes = |rows: &[AnyRow]| {
+                rows.iter()
+                    .map(|row| kind.bytes(&**row))
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                bytes(&rows) == bytes(&read(a).0),
+                "stale rows of {}",
+                kind.name
+            );
         }
         return rows;
     }
@@ -252,7 +260,8 @@ mod tests {
     }
 
     fn read(held: &mut Answers, n: u8) {
-        held.kept.insert(key(n), Answer::One(Rc::new(n)), 100 + usize::from(n));
+        held.kept
+            .insert(key(n), Answer::One(Rc::new(n)), 100 + usize::from(n));
     }
 
     #[test]

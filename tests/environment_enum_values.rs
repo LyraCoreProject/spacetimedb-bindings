@@ -33,12 +33,14 @@ fn typed_mappings_match_exact_schema_strings_and_optional_absence() {
         RawEnvVarTypeV10::Union(cases.iter().map(|(s, _)| s.to_string()).collect())
     );
     assert_eq!(Option::<Mode>::constraint(), Mode::constraint());
-    let schema = EnvironmentSchema::new(vec![RawEnvironmentDeclarationV10 {
-        name: "MODE".into(),
-        ty: Mode::constraint(),
-        optional: false,
-    }
-    .into()])
+    let schema = EnvironmentSchema::new(vec![
+        RawEnvironmentDeclarationV10 {
+            name: "MODE".into(),
+            ty: Mode::constraint(),
+            optional: false,
+        }
+        .into(),
+    ])
     .unwrap();
     for (value, variant) in cases {
         schema
@@ -51,12 +53,25 @@ fn typed_mappings_match_exact_schema_strings_and_optional_absence() {
         );
     }
     assert_eq!(Option::<Mode>::from_environment(None, "MODE"), None);
-    assert_eq!(Literal::constraint(), RawEnvVarTypeV10::StringLiteral("only".into()));
-    assert_eq!(Literal::from_environment(Some("only".into()), "VALUE"), Literal::Only);
-    for rejected in ["InProgress", "ready", "in progress ", "private-unmapped-value"] {
-        assert!(schema
-            .validate_values(&BTreeMap::from([("MODE".into(), rejected.into())]))
-            .is_err());
+    assert_eq!(
+        Literal::constraint(),
+        RawEnvVarTypeV10::StringLiteral("only".into())
+    );
+    assert_eq!(
+        Literal::from_environment(Some("only".into()), "VALUE"),
+        Literal::Only
+    );
+    for rejected in [
+        "InProgress",
+        "ready",
+        "in progress ",
+        "private-unmapped-value",
+    ] {
+        assert!(
+            schema
+                .validate_values(&BTreeMap::from([("MODE".into(), rejected.into())]))
+                .is_err()
+        );
     }
 }
 

@@ -10,7 +10,10 @@ use crate::util::native_test_utils_registration;
 
 pub(crate) fn expand(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     if !args.is_empty() {
-        return Err(syn::Error::new_spanned(args, "env does not accept arguments"));
+        return Err(syn::Error::new_spanned(
+            args,
+            "env does not accept arguments",
+        ));
     }
     if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
@@ -38,7 +41,11 @@ pub(crate) fn expand(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         }
         let ty = &field.ty;
         let mut values: Option<Vec<LitStr>> = None;
-        for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("env")) {
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("env"))
+        {
             attr.parse_nested_meta(|meta| {
                 if !meta.path.is_ident("values") || values.is_some() {
                     return Err(meta.error("expected one values(\"literal\", ...) constraint"));
@@ -198,12 +205,14 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["VALUE", "ENABLED", "OPTIONAL", "type"]);
-        assert!(expand(
-            TokenStream::new(),
-            syn::parse_quote!(
-                pub struct Empty {}
+        assert!(
+            expand(
+                TokenStream::new(),
+                syn::parse_quote!(
+                    pub struct Empty {}
+                )
             )
-        )
-        .is_ok());
+            .is_ok()
+        );
     }
 }

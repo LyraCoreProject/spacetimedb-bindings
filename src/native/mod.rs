@@ -5,7 +5,7 @@ mod held;
 pub mod live;
 mod world;
 
-pub use context::{rules, Context, Module};
+pub use context::{Context, Module, rules};
 pub use durable::{Row, Scan, Table};
 pub use handles::{datastore_clear, index_id, table_id, table_id_from_name, writes};
 pub use lyracore_rules_abi as abi;

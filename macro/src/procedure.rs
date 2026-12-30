@@ -1,4 +1,6 @@
-use crate::reducer::{assert_only_lifetime_generics, extract_typed_args, generate_explicit_names_impl};
+use crate::reducer::{
+    assert_only_lifetime_generics, extract_typed_args, generate_explicit_names_impl,
+};
 use crate::sym;
 use crate::util::{check_duplicate, ident_to_litstr, match_meta, native_test_utils_registration};
 use proc_macro2::TokenStream;
@@ -29,7 +31,10 @@ impl ProcedureArgs {
     }
 }
 
-pub(crate) fn procedure_impl(_args: ProcedureArgs, original_function: &ItemFn) -> syn::Result<TokenStream> {
+pub(crate) fn procedure_impl(
+    _args: ProcedureArgs,
+    original_function: &ItemFn,
+) -> syn::Result<TokenStream> {
     let func_name = &original_function.sig.ident;
     let vis = &original_function.vis;
     let explicit_name = _args.name.as_ref();
@@ -59,7 +64,10 @@ pub(crate) fn procedure_impl(_args: ProcedureArgs, original_function: &ItemFn) -
         }
     });
 
-    let arg_tys = typed_args.iter().map(|arg| arg.ty.as_ref()).collect::<Vec<_>>();
+    let arg_tys = typed_args
+        .iter()
+        .map(|arg| arg.ty.as_ref())
+        .collect::<Vec<_>>();
     let first_arg_ty = arg_tys.first().into_iter();
     let rest_arg_tys = arg_tys.iter().skip(1);
 
@@ -75,7 +83,10 @@ pub(crate) fn procedure_impl(_args: ProcedureArgs, original_function: &ItemFn) -
         syn::ReturnType::Type(_, t) => quote!(#t),
     };
 
-    let register_describer_symbol = format!("__preinit__20_register_describer_{}", procedure_name.value());
+    let register_describer_symbol = format!(
+        "__preinit__20_register_describer_{}",
+        procedure_name.value()
+    );
 
     let lifetime_params = &original_function.sig.generics;
     let lifetime_where_clause = &lifetime_params.where_clause;
@@ -91,7 +102,8 @@ pub(crate) fn procedure_impl(_args: ProcedureArgs, original_function: &ItemFn) -
         __register_describer()
     });
 
-    let generate_explicit_names = generate_explicit_names_impl(&procedure_name.value(), func_name, explicit_name);
+    let generate_explicit_names =
+        generate_explicit_names_impl(&procedure_name.value(), func_name, explicit_name);
 
     Ok(quote! {
         const _: () = {

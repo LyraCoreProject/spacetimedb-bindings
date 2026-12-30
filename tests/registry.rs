@@ -3,8 +3,8 @@
 use spacetimedb::native::live::{Key, LiveTable};
 use spacetimedb::rt::registry::{CallError, Registry};
 use spacetimedb::spacetimedb_lib::db::raw_def::v10::RawModuleDefV10Section;
-use spacetimedb::spacetimedb_lib::{bsatn, RawModuleDef};
-use spacetimedb::{reducer, table, CaseConversionPolicy, ReducerContext, ScheduleAt};
+use spacetimedb::spacetimedb_lib::{RawModuleDef, bsatn};
+use spacetimedb::{CaseConversionPolicy, ReducerContext, ScheduleAt, reducer, table};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[path = "fixtures/idc_receiver/lib.rs"]
@@ -39,7 +39,10 @@ fn dispatch_by_schema_id() {
             Err(CallError::InvalidArguments(_))
         ));
     }
-    assert_eq!(registry.call(1, &ctx, &[0; 4]), Err(CallError::User("zero".into())));
+    assert_eq!(
+        registry.call(1, &ctx, &[0; 4]),
+        Err(CallError::User("zero".into()))
+    );
     assert_eq!(
         registry.call(reducers.len(), &ctx, &[]),
         Err(CallError::UnknownReducer(reducers.len()))
@@ -106,10 +109,14 @@ fn describe_in_wasm_order_and_link_callbacks() {
     };
     assert!(matches!(
         schema.sections.first(),
-        Some(RawModuleDefV10Section::CaseConversionPolicy(CaseConversionPolicy::None))
+        Some(RawModuleDefV10Section::CaseConversionPolicy(
+            CaseConversionPolicy::None
+        ))
     ));
     assert_eq!(
-        schema.lifecycle_reducers().unwrap()[0].function_name.as_ref(),
+        schema.lifecycle_reducers().unwrap()[0]
+            .function_name
+            .as_ref(),
         "a_setup"
     );
     let schedule = &schema.schedules().unwrap()[0];
@@ -164,7 +171,10 @@ fn project_by_index_and_generate_in_column_order() {
     let copy = T::copy_row(&row);
     assert_eq!(T::key(&copy, 0), Key::from(&80u64));
     assert_eq!(T::key(&copy, 1), Key::from(&String::from("ink")));
-    assert_eq!(T::key(&copy, 2), Key::tuple([Key::from(&-3i32), Key::from(&83u32)]));
+    assert_eq!(
+        T::key(&copy, 2),
+        Key::tuple([Key::from(&-3i32), Key::from(&83u32)])
+    );
 }
 
 #[test]

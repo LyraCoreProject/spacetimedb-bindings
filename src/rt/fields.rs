@@ -1,13 +1,17 @@
 //! Reads and describes the structs of a derive. The derive only lists the fields.
 
 use spacetimedb_lib::de::{
-    Deserialize, Deserializer, Error, FieldNameVisitor, NamedProductAccess, ProductVisitor, SeqProductAccess,
+    Deserialize, Deserializer, Error, FieldNameVisitor, NamedProductAccess, ProductVisitor,
+    SeqProductAccess,
 };
 use spacetimedb_lib::sats::{AlgebraicType, ProductType, ProductTypeElement};
 use std::marker::PhantomData;
 
 /// The type of a struct with these fields.
-pub fn product<S>(types: &mut S, fields: &[(&'static str, fn(&mut S) -> AlgebraicType)]) -> AlgebraicType {
+pub fn product<S>(
+    types: &mut S,
+    fields: &[(&'static str, fn(&mut S) -> AlgebraicType)],
+) -> AlgebraicType {
     let fields = fields
         .iter()
         .map(|(name, make)| ProductTypeElement::new_named(make(types), *name));
@@ -167,6 +171,8 @@ impl<A> ByName<A> {
     where
         A: NamedProductAccess<'de>,
     {
-        slot.ok_or_else(|| A::Error::missing_field(index, Some(self.shape.names[index]), &self.shape))
+        slot.ok_or_else(|| {
+            A::Error::missing_field(index, Some(self.shape.names[index]), &self.shape)
+        })
     }
 }

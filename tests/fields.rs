@@ -57,13 +57,17 @@ fn text<T: Debug, E: Debug + ToString>(read: Result<T, E>) -> Result<String, Str
         .map_err(|error| error.to_string())
 }
 
-fn same_bytes<A: DeserializeOwned + Debug, B: DeserializeOwned + Debug>(bytes: &[u8]) -> Result<String, String> {
+fn same_bytes<A: DeserializeOwned + Debug, B: DeserializeOwned + Debug>(
+    bytes: &[u8],
+) -> Result<String, String> {
     let read = text(bsatn::from_slice::<A>(bytes));
     assert_eq!(read, text(bsatn::from_slice::<B>(bytes)));
     read
 }
 
-fn same_json<A: DeserializeOwned + Debug, B: DeserializeOwned + Debug>(json: &str) -> Result<String, String> {
+fn same_json<A: DeserializeOwned + Debug, B: DeserializeOwned + Debug>(
+    json: &str,
+) -> Result<String, String> {
     let read = text(serde_json::from_str::<SerdeWrapper<A>>(json).map(|value| value.0));
     assert_eq!(
         read,
@@ -95,7 +99,10 @@ fn a_struct_has_the_same_bytes_names_and_type() {
         from: "Durotar".into(),
         spells: vec![1, 2]
     });
-    assert_eq!(json, r#"{"id":7,"level":{"some":3},"from":"Durotar","spells":[1,2]}"#);
+    assert_eq!(
+        json,
+        r#"{"id":7,"level":{"some":3},"from":"Durotar","spells":[1,2]}"#
+    );
     same_output!(packed::Place { x: 1.5, y: -2.0 });
     assert_eq!(same_output!(empty::Nothing {}), "{}");
 }
@@ -132,7 +139,10 @@ fn names_give_the_same_struct_or_the_same_error() {
     }
     let wrong = [
         ("{}", "missing field `id`"),
-        (r#"{"id":7,"level":{"none":[]},"spells":[]}"#, "missing field `from`"),
+        (
+            r#"{"id":7,"level":{"none":[]},"spells":[]}"#,
+            "missing field `from`",
+        ),
         (r#"{"id":7,"id":8}"#, "duplicate field `id`"),
         (r#"{"id":7,"name":"x"}"#, "unknown field `name`"),
         ("[7]", "invalid length 1"),

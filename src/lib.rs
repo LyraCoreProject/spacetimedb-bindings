@@ -58,18 +58,18 @@ use rand08::RngCore;
 #[cfg(feature = "rand08")]
 pub use rng::StdbRng;
 pub use spacetime_type::*;
-/// Describes a type to the Host, and reads and writes it.
-pub use spacetimedb_bindings_macro::SpacetimeType;
 #[doc(hidden)]
 pub use spacetimedb_bindings_macro::__TableHelper;
+/// Describes a type to the Host, and reads and writes it.
+pub use spacetimedb_bindings_macro::SpacetimeType;
 pub use spacetimedb_bindings_sys as sys;
 pub use spacetimedb_lib;
+pub use spacetimedb_lib::AlgebraicValue;
+pub use spacetimedb_lib::ConnectionId;
 pub use spacetimedb_lib::db::raw_def::v10::CaseConversionPolicy;
 pub use spacetimedb_lib::de::{Deserialize, DeserializeOwned};
 pub use spacetimedb_lib::sats;
 pub use spacetimedb_lib::ser::Serialize;
-pub use spacetimedb_lib::AlgebraicValue;
-pub use spacetimedb_lib::ConnectionId;
 // `FilterableValue` re-exported purely for rustdoc.
 #[cfg(feature = "unstable")]
 use crate::http::HandlerContext;
@@ -85,8 +85,8 @@ pub use spacetimedb_lib::ViewPrimaryKeyColumn;
 pub use spacetimedb_primitives::TableId;
 pub use sys::Errno;
 pub use table::{
-    AutoIncOverflow, PointIndex, PointIndexReadOnly, RangedIndex, RangedIndexReadOnly, Table, TryInsertError,
-    UniqueColumn, UniqueColumnReadOnly, UniqueConstraintViolation,
+    AutoIncOverflow, PointIndex, PointIndexReadOnly, RangedIndex, RangedIndexReadOnly, Table,
+    TryInsertError, UniqueColumn, UniqueColumnReadOnly, UniqueConstraintViolation,
 };
 
 pub type ReducerResult = core::result::Result<(), Box<str>>;
@@ -1206,7 +1206,12 @@ impl ReducerContext {
     }
 
     #[doc(hidden)]
-    fn new(db: Local, sender: Identity, connection_id: Option<ConnectionId>, timestamp: Timestamp) -> Self {
+    fn new(
+        db: Local,
+        sender: Identity,
+        connection_id: Option<ConnectionId>,
+        timestamp: Timestamp,
+    ) -> Self {
         Self {
             env: Environment::default(),
             db,
@@ -1398,7 +1403,8 @@ fn try_with_tx<T, E>(
             .expect("holding `&mut HandlerContext`, so should not be in a tx already; called manually elsewhere?");
         let timestamp = Timestamp::from_micros_since_unix_epoch(timestamp);
 
-        let mut tx = ReducerContext::new(crate::Local::__host(), identity, connection_id, timestamp);
+        let mut tx =
+            ReducerContext::new(crate::Local::__host(), identity, connection_id, timestamp);
         tx.sender_auth = sender_auth.clone();
         let tx = TxContext(tx);
 
@@ -1421,7 +1427,8 @@ fn try_with_tx<T, E>(
             log::warn!("committing anonymous transaction failed");
             res = run();
             match res {
-                Ok(_) => crate::sys::procedure::procedure_commit_mut_tx().expect("transaction retry failed again"),
+                Ok(_) => crate::sys::procedure::procedure_commit_mut_tx()
+                    .expect("transaction retry failed again"),
                 Err(_) => abort(),
             }
         }
@@ -1482,7 +1489,11 @@ pub struct ProcedureContext {
     #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
     test_hooks: Option<crate::test_utils::ProcedureTestHooks>,
 
-    #[cfg(all(feature = "test-utils", feature = "rand08", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        feature = "test-utils",
+        feature = "rand08",
+        not(target_arch = "wasm32")
+    ))]
     test_child_seed_rng: Option<RefCell<rand08::rngs::StdRng>>,
 
     /// Methods for performing HTTP requests.
@@ -1516,7 +1527,11 @@ impl ProcedureContext {
             test_context: None,
             #[cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
             test_hooks: None,
-            #[cfg(all(feature = "test-utils", feature = "rand08", not(target_arch = "wasm32")))]
+            #[cfg(all(
+                feature = "test-utils",
+                feature = "rand08",
+                not(target_arch = "wasm32")
+            ))]
             test_child_seed_rng: None,
             http: http::HttpClient::host(),
             #[cfg(feature = "rand08")]
@@ -1554,9 +1569,11 @@ impl ProcedureContext {
             test_hooks: Some(hooks),
             #[cfg(feature = "rand08")]
             test_child_seed_rng: rng_seed.map(|seed| {
-                RefCell::new(<rand08::rngs::StdRng as rand08::SeedableRng>::seed_from_u64(
-                    seed ^ 0xa53d_5eed_c01d_ca11,
-                ))
+                RefCell::new(
+                    <rand08::rngs::StdRng as rand08::SeedableRng>::seed_from_u64(
+                        seed ^ 0xa53d_5eed_c01d_ca11,
+                    ),
+                )
             }),
             http,
             #[cfg(feature = "rand08")]
@@ -1606,7 +1623,9 @@ impl ProcedureContext {
 
         #[cfg(all(not(feature = "test-utils"), not(target_arch = "wasm32")))]
         {
-            panic!("ProcedureContext::database_identity() is only available in wasm or native test-utils contexts")
+            panic!(
+                "ProcedureContext::database_identity() is only available in wasm or native test-utils contexts"
+            )
         }
     }
 
@@ -1653,7 +1672,9 @@ impl ProcedureContext {
         #[cfg(all(not(feature = "test-utils"), not(target_arch = "wasm32")))]
         {
             let _ = timestamp;
-            panic!("ProcedureContext::sleep_until() is only available in wasm or native test-utils contexts")
+            panic!(
+                "ProcedureContext::sleep_until() is only available in wasm or native test-utils contexts"
+            )
         }
     }
 
@@ -1772,7 +1793,9 @@ impl ProcedureContext {
                     res = retry_res;
                     match res {
                         Ok(_) => {
-                            retry_tx.commit().expect("test transaction retry failed again");
+                            retry_tx
+                                .commit()
+                                .expect("test transaction retry failed again");
                             if let (Some(hooks), Some(test_context)) =
                                 (self.test_hooks.as_mut(), self.test_context.as_ref())
                             {
@@ -1785,11 +1808,15 @@ impl ProcedureContext {
                     }
                 }
                 Ok(_) => {
-                    if let (Some(hooks), Some(test_context)) = (self.test_hooks.as_mut(), self.test_context.as_ref()) {
+                    if let (Some(hooks), Some(test_context)) =
+                        (self.test_hooks.as_mut(), self.test_context.as_ref())
+                    {
                         hooks.__run_after_tx_commit(test_context);
                     }
                 }
-                Err(_) => tx.rollback().expect("should have a pending mutable test transaction"),
+                Err(_) => tx
+                    .rollback()
+                    .expect("should have a pending mutable test transaction"),
             }
 
             return res;
@@ -1798,8 +1825,9 @@ impl ProcedureContext {
         #[cfg(target_arch = "wasm32")]
         {
             let abort = || {
-                sys::procedure::procedure_abort_mut_tx()
-                    .expect("should have a pending mutable anon tx as `procedure_start_mut_tx` preceded")
+                sys::procedure::procedure_abort_mut_tx().expect(
+                    "should have a pending mutable anon tx as `procedure_start_mut_tx` preceded",
+                )
             };
 
             let run = || {
@@ -1812,7 +1840,12 @@ impl ProcedureContext {
                 let timestamp = Timestamp::from_micros_since_unix_epoch(timestamp);
 
                 // We've resumed, so let's do the work, but first prepare the context.
-                let tx = ReducerContext::new(Local::__host(), self.sender, self.connection_id, timestamp);
+                let tx = ReducerContext::new(
+                    Local::__host(),
+                    self.sender,
+                    self.connection_id,
+                    timestamp,
+                );
                 let tx = TxContext(tx);
 
                 // Guard the execution of `body` with a scope-guard that `abort`s on panic.
@@ -1843,7 +1876,8 @@ impl ProcedureContext {
                     // and due to interior mutability.
                     res = run();
                     match res {
-                        Ok(_) => sys::procedure::procedure_commit_mut_tx().expect("transaction retry failed again"),
+                        Ok(_) => sys::procedure::procedure_commit_mut_tx()
+                            .expect("transaction retry failed again"),
                         Err(_) => abort(),
                     }
                 }
@@ -1857,7 +1891,9 @@ impl ProcedureContext {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = body;
-            panic!("ProcedureContext::try_with_tx() is only available in wasm or native test-utils contexts")
+            panic!(
+                "ProcedureContext::try_with_tx() is only available in wasm or native test-utils contexts"
+            )
         }
     }
 
@@ -2422,8 +2458,9 @@ impl JwtClaims {
     }
 
     fn get_parsed(&self) -> &serde_json::Value {
-        self.parsed
-            .get_or_init(|| serde_json::from_str(&self.payload).expect("Failed to parse JWT payload"))
+        self.parsed.get_or_init(|| {
+            serde_json::from_str(&self.payload).expect("Failed to parse JWT payload")
+        })
     }
 
     /// Returns the tokens subject, from the sub claim.
@@ -2446,7 +2483,10 @@ impl JwtClaims {
         };
         match aud {
             serde_json::Value::String(s) => vec![s.clone()],
-            serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            serde_json::Value::Array(arr) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
             _ => panic!("Unexpected type for 'aud' claim in JWT"),
         }
     }

@@ -1,12 +1,13 @@
-use super::{Args, ModuleBuilder, Reducer, ReducerContext, SerDeArgs, DESCRIBERS};
+use super::{Args, DESCRIBERS, ModuleBuilder, Reducer, ReducerContext, SerDeArgs};
 use crate::native::live::Kind;
 use convert_case::{Case, Casing};
 pub use inventory::submit;
-use spacetimedb_lib::db::raw_def::v10::{
-    CaseConversionPolicy, ExplicitNameEntry, RawModuleDefV10, RawModuleDefV10Section, RawTableDefV10,
-};
 use spacetimedb_lib::db::raw_def::v9::RawIndexAlgorithm;
-use spacetimedb_lib::{bsatn, AlgebraicType, RawModuleDef};
+use spacetimedb_lib::db::raw_def::v10::{
+    CaseConversionPolicy, ExplicitNameEntry, RawModuleDefV10, RawModuleDefV10Section,
+    RawTableDefV10,
+};
+use spacetimedb_lib::{AlgebraicType, RawModuleDef, bsatn};
 use spacetimedb_primitives::ColId;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -48,10 +49,13 @@ pub fn invoke<'a, A: Args<'a>>(
     ctx: &ReducerContext,
     mut bytes: &'a [u8],
 ) -> Result<(), CallError> {
-    let SerDeArgs(args) =
-        bsatn::from_reader(&mut bytes).map_err(|error| CallError::InvalidArguments(error.to_string()))?;
+    let SerDeArgs(args) = bsatn::from_reader(&mut bytes)
+        .map_err(|error| CallError::InvalidArguments(error.to_string()))?;
     if !bytes.is_empty() {
-        return Err(CallError::InvalidArguments(format!("{} trailing bytes", bytes.len())));
+        return Err(CallError::InvalidArguments(format!(
+            "{} trailing bytes",
+            bytes.len()
+        )));
     }
     reducer.invoke(ctx, args).map_err(CallError::User)
 }
@@ -134,9 +138,14 @@ impl Registry {
             match entry.item {
                 Item::Schema => {}
                 Item::Reducer(source, call) => {
-                    let reducer = reducers.next().ok_or_else(|| format!("unexpected reducer {source}"))?;
+                    let reducer = reducers
+                        .next()
+                        .ok_or_else(|| format!("unexpected reducer {source}"))?;
                     if reducer.source_name.as_ref() != source {
-                        return Err(format!("missing function for reducer {}", reducer.source_name));
+                        return Err(format!(
+                            "missing function for reducer {}",
+                            reducer.source_name
+                        ));
                     }
                     let name = names.resolve(source, &names.functions);
                     if !stored_reducers.insert(name.clone()) {
@@ -173,12 +182,16 @@ impl Registry {
             }
         }
         if let Some(reducer) = reducers.next() {
-            return Err(format!("missing function for reducer {}", reducer.source_name));
+            return Err(format!(
+                "missing function for reducer {}",
+                reducer.source_name
+            ));
         }
         if let Some(table) = definitions.next() {
             return Err(format!("missing table handle for {}", table.source_name));
         }
-        let bytes = bsatn::to_vec(&RawModuleDef::V10(schema.clone())).map_err(|err| err.to_string())?;
+        let bytes =
+            bsatn::to_vec(&RawModuleDef::V10(schema.clone())).map_err(|err| err.to_string())?;
         Ok(Self {
             schema,
             bytes,
@@ -188,7 +201,10 @@ impl Registry {
     }
 }
 
-fn link_callbacks(schema: &mut RawModuleDefV10, callbacks: Vec<(&str, &str)>) -> Result<(), String> {
+fn link_callbacks(
+    schema: &mut RawModuleDefV10,
+    callbacks: Vec<(&str, &str)>,
+) -> Result<(), String> {
     for (table, reducer) in callbacks {
         let outbox = schema
             .sections
@@ -199,8 +215,14 @@ fn link_callbacks(schema: &mut RawModuleDefV10, callbacks: Vec<(&str, &str)>) ->
                 }
                 _ => None,
             })
-            .ok_or_else(|| format!("on_result reducer {reducer} references missing outbox {table}"))?;
-        if outbox.on_result_reducer.replace(reducer.to_string().into()).is_some() {
+            .ok_or_else(|| {
+                format!("on_result reducer {reducer} references missing outbox {table}")
+            })?;
+        if outbox
+            .on_result_reducer
+            .replace(reducer.to_string().into())
+            .is_some()
+        {
             return Err(format!("duplicate on_result reducer for {table}"));
         }
     }
@@ -237,7 +259,10 @@ fn validate(schema: &RawModuleDefV10) -> Result<(), String> {
             return Err(format!("missing lifecycle reducer {}", hook.function_name));
         }
         if !hooks.insert(hook.lifecycle_spec) {
-            return Err(format!("duplicate lifecycle reducer {:?}", hook.lifecycle_spec));
+            return Err(format!(
+                "duplicate lifecycle reducer {:?}",
+                hook.lifecycle_spec
+            ));
         }
     }
     for outbox in schema.outboxes().into_iter().flatten() {
@@ -265,20 +290,31 @@ impl Names {
             indexes: HashMap::new(),
             functions: HashMap::new(),
         };
-        for entry in schema.explicit_names().cloned().unwrap_or_default().into_entries() {
+        for entry in schema
+            .explicit_names()
+            .cloned()
+            .unwrap_or_default()
+            .into_entries()
+        {
             let (map, name) = match entry {
                 ExplicitNameEntry::Table(name) => (&mut names.tables, name),
                 ExplicitNameEntry::Index(name) => (&mut names.indexes, name),
                 ExplicitNameEntry::Function(name) => (&mut names.functions, name),
                 _ => continue,
             };
-            map.insert(name.source_name.to_string(), name.canonical_name.to_string());
+            map.insert(
+                name.source_name.to_string(),
+                name.canonical_name.to_string(),
+            );
         }
         names
     }
 
     fn resolve(&self, source: &str, overrides: &HashMap<String, String>) -> String {
-        overrides.get(source).cloned().unwrap_or_else(|| self.convert(source))
+        overrides
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| self.convert(source))
     }
 
     fn convert(&self, source: &str) -> String {
@@ -288,8 +324,16 @@ impl Names {
         }
     }
 
-    fn indexes_for(&self, schema: &RawModuleDefV10, table: &RawTableDefV10, name: &str) -> Result<Vec<String>, String> {
-        let Some(AlgebraicType::Product(row)) = schema.typespace().and_then(|ts| ts.get(table.product_type_ref)) else {
+    fn indexes_for(
+        &self,
+        schema: &RawModuleDefV10,
+        table: &RawTableDefV10,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        let Some(AlgebraicType::Product(row)) = schema
+            .typespace()
+            .and_then(|ts| ts.get(table.product_type_ref))
+        else {
             return Err(format!("missing row type for {name}"));
         };
         let column_name = |col: ColId| {
@@ -301,18 +345,30 @@ impl Names {
         };
         let mut indexes = Vec::new();
         for index in &table.indexes {
-            if let Some(explicit) = index.source_name.as_deref().and_then(|source| self.indexes.get(source)) {
+            if let Some(explicit) = index
+                .source_name
+                .as_deref()
+                .and_then(|source| self.indexes.get(source))
+            {
                 indexes.push(explicit.clone());
                 continue;
             }
             // V10 joins the resolved table and column names, then adds the algorithm suffix.
             let (kind, fields) = match &index.algorithm {
-                RawIndexAlgorithm::BTree { columns } => {
-                    ("btree", columns.iter().map(column_name).collect::<Result<Vec<_>, _>>()?)
-                }
-                RawIndexAlgorithm::Hash { columns } => {
-                    ("hash", columns.iter().map(column_name).collect::<Result<Vec<_>, _>>()?)
-                }
+                RawIndexAlgorithm::BTree { columns } => (
+                    "btree",
+                    columns
+                        .iter()
+                        .map(column_name)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+                RawIndexAlgorithm::Hash { columns } => (
+                    "hash",
+                    columns
+                        .iter()
+                        .map(column_name)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
                 RawIndexAlgorithm::Direct { column } => ("direct", vec![column_name(*column)?]),
                 _ => return Err(format!("unknown index algorithm for {name}")),
             };

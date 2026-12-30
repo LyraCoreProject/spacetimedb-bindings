@@ -121,7 +121,8 @@ impl Active<'_> {
 pub(super) fn with<R>(f: impl FnOnce(&mut Active<'_>) -> R) -> R {
     ACTIVE.with_borrow_mut(|p| {
         // enter keeps the exclusive borrow on this thread until Exit, even on unwind.
-        let call = unsafe { p.cast::<Active<'_>>().as_mut() }.expect("table access outside a reducer");
+        let call =
+            unsafe { p.cast::<Active<'_>>().as_mut() }.expect("table access outside a reducer");
         f(call)
     })
 }
@@ -265,7 +266,11 @@ impl Module for World {
         RawModuleDef::V10(Registry::load().unwrap().schema().clone())
     }
 
-    fn open(identity: [u8; 32], tables: &[abi::Binding], indexes: &[abi::Binding]) -> Result<Self, abi::Status> {
+    fn open(
+        identity: [u8; 32],
+        tables: &[abi::Binding],
+        indexes: &[abi::Binding],
+    ) -> Result<Self, abi::Status> {
         let registry = Registry::load().map_err(|_| abi::FAILURE)?;
         let schema = registry.schema();
         let mut types = schema.typespace().cloned().unwrap_or_default();
@@ -280,16 +285,24 @@ impl Module for World {
             .zip(schema.tables().into_iter().flatten())
             .enumerate()
         {
-            let id = Table(names.remove(table.stored_name.as_str()).ok_or(abi::FAILURE)?);
+            let id = Table(
+                names
+                    .remove(table.stored_name.as_str())
+                    .ok_or(abi::FAILURE)?,
+            );
             let mut row = AlgebraicType::Ref(def.product_type_ref);
-            types.inline_typerefs_in_type(&mut row).map_err(|_| abi::FAILURE)?;
+            types
+                .inline_typerefs_in_type(&mut row)
+                .map_err(|_| abi::FAILURE)?;
             let AlgebraicType::Product(row) = row else {
                 return Err(abi::FAILURE);
             };
             let mut indexes = Vec::new();
             for (name, index) in table.stored_indexes.iter().zip(&def.indexes) {
                 let id = ids.remove(name.as_str()).ok_or(abi::FAILURE)?;
-                let ty = |c: spacetimedb_primitives::ColId| row.elements[c.0 as usize].algebraic_type.clone();
+                let ty = |c: spacetimedb_primitives::ColId| {
+                    row.elements[c.0 as usize].algebraic_type.clone()
+                };
                 let types = match &index.algorithm {
                     RawIndexAlgorithm::BTree { columns } | RawIndexAlgorithm::Hash { columns } => {
                         columns.iter().map(ty).collect()
@@ -330,7 +343,12 @@ impl Module for World {
         })
     }
 
-    fn call(&mut self, ctx: &mut Context<'_>, id: u32, args: &[u8]) -> Result<Option<Vec<u8>>, CallError> {
+    fn call(
+        &mut self,
+        ctx: &mut Context<'_>,
+        id: u32,
+        args: &[u8],
+    ) -> Result<Option<Vec<u8>>, CallError> {
         self.check_watchers();
         let sender = Identity::from_byte_array(ctx.sender().expect("Host sender"));
         let connection = ConnectionId::from_le_byte_array(ctx.connection);
@@ -342,8 +360,10 @@ impl Module for World {
             time,
         );
         reducer.module_identity = self.identity;
-        let jwt = (!ctx.claims.is_empty()).then(|| String::from_utf8(ctx.claims.to_vec()).expect("Host JWT"));
-        reducer.sender_auth = AuthCtx::new(sender == self.identity, move || jwt.map(JwtClaims::new));
+        let jwt = (!ctx.claims.is_empty())
+            .then(|| String::from_utf8(ctx.claims.to_vec()).expect("Host JWT"));
+        reducer.sender_auth =
+            AuthCtx::new(sender == self.identity, move || jwt.map(JwtClaims::new));
         if self.outside != OUTSIDE_WRITES.get() {
             self.outside = OUTSIDE_WRITES.get();
             self.store.empty.fill(false);
@@ -399,7 +419,11 @@ impl Module for World {
         }
     }
 
-    fn import<'a>(&mut self, id: Table, mut rows: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<(), abi::Status> {
+    fn import<'a>(
+        &mut self,
+        id: Table,
+        mut rows: impl ExactSizeIterator<Item = &'a [u8]>,
+    ) -> Result<(), abi::Status> {
         let slot = self.live(id.0)?;
         rows.try_for_each(|row| self.store.import(slot, row).map_err(status))
     }
@@ -408,7 +432,11 @@ impl Module for World {
         self.store.count(self.live(id.0)?).map_err(status)
     }
 
-    fn scan(&self, s: &abi::Scan, visit: &mut dyn FnMut(&[u8]) -> Result<(), abi::Status>) -> Result<(), abi::Status> {
+    fn scan(
+        &self,
+        s: &abi::Scan,
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), abi::Status>,
+    ) -> Result<(), abi::Status> {
         let slot = self.live(s.table)?;
         let mut failure = abi::FAILURE;
         let mut sink = |row: &[u8]| {
@@ -426,11 +454,18 @@ impl Module for World {
         .map_err(|_| failure)
     }
 
-    fn edit(&mut self, kind: u32, s: &abi::Scan, row: &[u8]) -> Result<(u64, Vec<u8>), abi::Status> {
+    fn edit(
+        &mut self,
+        kind: u32,
+        s: &abi::Scan,
+        row: &[u8],
+    ) -> Result<(u64, Vec<u8>), abi::Status> {
         let slot = self.live(s.table)?;
         let mutation = match kind {
             abi::INSERT => Mutation::Insert(row),
-            abi::UPDATE if s.kind == abi::POINT => Mutation::Update(self.index(slot, s.index)?, row),
+            abi::UPDATE if s.kind == abi::POINT => {
+                Mutation::Update(self.index(slot, s.index)?, row)
+            }
             abi::DELETE => Mutation::Delete(row),
             abi::CLEAR => Mutation::Clear,
             abi::DELETE_SCAN if s.kind == abi::ALL => Mutation::Clear,
