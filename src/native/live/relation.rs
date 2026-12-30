@@ -22,6 +22,9 @@ struct Edit<R> {
     keys_unchanged: bool,
 }
 
+/// Gets the row before and after a write. See [`crate::Table::on_write`].
+pub type Watcher<R> = Box<dyn Fn(Option<&R>, Option<&R>)>;
+
 pub struct Relation<T: Table> {
     pub(super) touched: bool,
     indexes: Vec<Index<T::Row>>,
@@ -34,7 +37,7 @@ pub struct Relation<T: Table> {
     removed: FxHashMap<Key, Slot>,
     count: u64,
     revision: u64,
-    watch: Option<fn(Option<&T::Row>)>,
+    watch: Vec<Watcher<T::Row>>,
 }
 
 fn bytes(row: &impl Serialize) -> Vec<u8> {
@@ -67,7 +70,7 @@ impl<T: Table> Relation<T> {
             removed: FxHashMap::default(),
             count: 0,
             revision: 0,
-            watch: None,
+            watch: Vec::new(),
         }
     }
 
@@ -84,15 +87,15 @@ impl<T: Table> Relation<T> {
         self.revision
     }
 
-    /// `changed` gets each row before and after a write, and again when the write is undone.
-    pub(super) fn watch(&mut self, changed: fn(Option<&T::Row>)) {
-        self.watch = Some(changed);
+    pub(super) fn watch(&mut self, changed: Watcher<T::Row>) {
+        self.watch.push(changed);
     }
 
+    /// Names a write to the slot, before it happens.
     #[inline]
-    fn tell(&self, row: Option<&Rc<T::Row>>) {
-        if let (Some(changed), Some(row)) = (self.watch, row) {
-            changed(Some(row));
+    fn tell(&self, slot: Slot, after: Option<&T::Row>) {
+        for changed in &self.watch {
+            changed(self.rows[slot].value.as_deref(), after);
         }
     }
 
@@ -171,7 +174,6 @@ impl<T: Table> Relation<T> {
     }
 
     fn record(&mut self, slot: Slot) {
-        self.tell(self.rows[slot].value.as_ref());
         let row = &mut self.rows[slot];
         if row.edit == CLEAN {
             row.edit = self.edits.len();
@@ -215,6 +217,7 @@ impl<T: Table> Relation<T> {
 
     fn remove(&mut self, slot: Slot) {
         let layer = self.layer(slot);
+        self.tell(slot, None);
         self.record(slot);
         let edit = &mut self.edits[self.rows[slot].edit];
         edit.keys_unchanged = false;
@@ -392,8 +395,8 @@ impl<T: Table> Relation<T> {
             });
         let row = Rc::new(row);
         let layer = self.layer(slot);
+        self.tell(slot, Some(&row));
         self.record(slot);
-        self.tell(Some(&row));
         let edit = &mut self.edits[self.rows[slot].edit];
         // Locking writes the replacement before freeing the previous insert.
         let pos = self.inserts.insert(slot);
@@ -482,8 +485,10 @@ impl<T: Table> Relation<T> {
                 // Remove all replacements first. Two rows may have traded unique keys.
                 for i in 0..self.edits.len() {
                     let slot = self.edits[i].slot;
-                    self.tell(self.rows[slot].value.as_ref());
-                    self.tell(self.edits[i].before.as_ref());
+                    let before = self.edits[i].before.as_deref();
+                    if before.is_some() || self.rows[slot].value.is_some() {
+                        self.tell(slot, before);
+                    }
                     if !self.edits[i].keys_unchanged && self.rows[slot].value.is_some() {
                         self.unlink(slot, Layer::Undo);
                     }

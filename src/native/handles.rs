@@ -1,5 +1,5 @@
 use super::held::{self, Answer};
-use super::live::{self, Key, Query};
+use super::live::{self, Key, Query, Watcher};
 use super::world::{Active, Bound, with};
 use super::{Row, Scan, abi};
 use crate::rt::registry::Registry;
@@ -95,13 +95,13 @@ pub fn writes() -> u64 {
     with(|a| a.world.store.revision() + a.world.tables.iter().map(|bound| bound.edits).sum::<u64>())
 }
 
-pub fn on_change<T: Table>(changed: fn(Option<&T::Row>)) {
+pub fn on_write<T: Table>(changed: Watcher<T::Row>) {
     with(|a| {
         let bound = &mut a.world.tables[T::slot()];
         if bound.live {
             a.world.store.watch::<T>(T::slot(), changed);
         } else {
-            bound.watch = Some(Box::new(move || changed(None)));
+            bound.watch.push(Box::new(move || changed(None, None)));
         }
     })
 }

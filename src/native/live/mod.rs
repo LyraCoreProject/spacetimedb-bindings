@@ -5,7 +5,7 @@ mod relation;
 
 pub use index::Scan;
 pub use key::{Key, Query};
-pub use relation::Relation;
+pub use relation::{Relation, Watcher};
 use std::any::{Any, TypeId};
 
 use crate::table::SequenceTrigger;
@@ -295,7 +295,7 @@ impl Store {
         self.tables.iter().flatten().map(|table| table.revision()).sum()
     }
 
-    pub fn watch<T: Table>(&mut self, id: usize, changed: fn(Option<&T::Row>)) {
+    pub fn watch<T: Table>(&mut self, id: usize, changed: Watcher<T::Row>) {
         let table: &mut dyn Any = self.tables[id].as_deref_mut().expect("unbound table handle");
         let table = table.downcast_mut::<Relation<T>>();
         table.expect("wrong table handle").watch(changed);
