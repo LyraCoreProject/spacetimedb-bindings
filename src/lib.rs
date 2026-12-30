@@ -52,7 +52,7 @@ pub use rand08 as rand;
 #[cfg(feature = "rand08")]
 use rand08::RngCore;
 #[cfg(feature = "rand08")]
-pub use rng::StdbRng;
+pub use rng::{drawn, StdbRng};
 pub use sats::SpacetimeType;
 #[doc(hidden)]
 pub use spacetimedb_bindings_macro::__TableHelper;

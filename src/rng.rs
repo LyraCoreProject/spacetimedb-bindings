@@ -197,7 +197,9 @@ impl RngCore for &StdbRng {
         // SAFETY: We must make sure to stop using `rng` before anyone else
         // creates another mutable reference
         let rng = unsafe { &mut *self.rng.get() };
-        rng.next_u32()
+        let n = rng.next_u32();
+        draw(n as u64);
+        n
     }
 
     #[inline(always)]
@@ -205,20 +207,48 @@ impl RngCore for &StdbRng {
         // SAFETY: We must make sure to stop using `rng` before anyone else
         // creates another mutable reference
         let rng = unsafe { &mut *self.rng.get() };
-        rng.next_u64()
+        let n = rng.next_u64();
+        draw(n as u64);
+        n
     }
 
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         // SAFETY: We must make sure to stop using `rng` before anyone else
         // creates another mutable reference
         let rng = unsafe { &mut *self.rng.get() };
-        rng.fill_bytes(dest)
+        rng.fill_bytes(dest);
+        dest.iter().for_each(|byte| draw(*byte as u64));
     }
 
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand08::Error> {
         // SAFETY: We must make sure to stop using `rng` before anyone else
         // creates another mutable reference
         let rng = unsafe { &mut *self.rng.get() };
-        rng.try_fill_bytes(dest)
+        rng.try_fill_bytes(dest)?;
+        dest.iter().for_each(|byte| draw(*byte as u64));
+        Ok(())
     }
+}
+
+thread_local! {
+    static DRAWS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+fn draw(n: u64) {
+    let [count, digest, all] = DRAWS.get();
+    let digest = (digest ^ n).wrapping_mul(0x100000001b3).rotate_left(23);
+    DRAWS.set([count + 1, digest, all + 1]);
+}
+
+/// All draws of this thread, for a measurement.
+pub fn drawn() -> u64 {
+    DRAWS.get()[2]
+}
+
+/// The number of draws since the last call and a digest of their values in order.
+#[unsafe(no_mangle)]
+pub extern "C" fn bench_draws(out: &mut [u64; 2]) {
+    let [count, digest, all] = DRAWS.get();
+    DRAWS.set([0, 0, all]);
+    *out = [count, digest];
 }
