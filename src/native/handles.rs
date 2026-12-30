@@ -10,6 +10,27 @@ use crate::{Errno, IterBuf, Serialize, Table, TableId};
 use std::any::Any;
 use std::rc::Rc;
 
+thread_local! {
+    static NOTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static READ: std::cell::RefCell<std::collections::BTreeSet<&'static str>> = Default::default();
+}
+
+/// TRIAL: also tells which tables `read` asked.
+pub fn tables_read<R>(read: impl FnOnce() -> R) -> (R, std::collections::BTreeSet<&'static str>) {
+    let (before, outer) = (NOTES.replace(true), READ.take());
+    let answer = read();
+    let names = READ.replace(outer);
+    NOTES.set(before);
+    READ.with_borrow_mut(|outer| outer.extend(&names));
+    (answer, names)
+}
+
+fn note_read(a: &Active<'_>, slot: usize) {
+    if NOTES.get() {
+        READ.with_borrow_mut(|names| names.insert(a.world.tables[slot].kind.name));
+    }
+}
+
 /// The rows of one scan, without their type.
 pub enum Found {
     Live(Entries),
@@ -115,6 +136,7 @@ fn slot_is_empty(slot: usize) -> bool {
 }
 
 fn is_empty(a: &Active<'_>, slot: usize) -> bool {
+    note_read(a, slot);
     let empty = a.world.store.empty[slot];
     debug_assert!(
         !empty || count_slot(a, slot) == Ok(0),
@@ -271,6 +293,7 @@ pub fn all<T: Table>() -> Rows<T::Row> {
 
 fn all_rows(slot: usize) -> Found {
     with(|a| {
+        note_read(a, slot);
         let bound = &a.world.tables[slot];
         if bound.live {
             Found::Live(a.world.store.table(slot).iter())
@@ -305,6 +328,7 @@ pub fn scan<T: Table>(n: usize, key: &[u8], range: Bounds<'_>) -> Rows<T::Row> {
 
 fn scan_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> Found {
     with(|a| {
+        note_read(a, slot);
         let bound = &a.world.tables[slot];
         let index = &bound.indexes[n];
         let scan = request(index.id, key, range);
