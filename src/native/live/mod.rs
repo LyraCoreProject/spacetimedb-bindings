@@ -1,13 +1,11 @@
 mod index;
 mod key;
-mod order;
 mod relation;
 mod row;
 
-pub use index::Entries;
 pub use key::{Key, Query};
 pub(super) use relation::tell;
-pub use relation::{Relation, Watcher};
+pub use relation::{Relation, Rows, Watcher};
 pub use row::{AnyRow, Kind, Next, typed, typed_ref};
 use std::any::TypeId;
 use std::rc::Rc;
@@ -35,6 +33,14 @@ pub trait LiveTable: Sized + 'static {
     fn key(row: &Self::Row, index: usize) -> Key
     where
         Self: Table;
+    /// The indexes that give the two rows different keys, one bit each.
+    fn changed_keys(a: &Self::Row, b: &Self::Row) -> u32
+    where
+        Self: Table,
+    {
+        let changed = |&i: &usize| Self::key(a, i) != Self::key(b, i);
+        (0..Self::INDEXES.len()).filter(changed).map(|i| 1 << i).sum()
+    }
     fn copy_row(row: &Self::Row) -> Self::Row
     where
         Self: Table;
@@ -194,7 +200,6 @@ impl Relation {
         };
         let mut scan = match filter {
             Some((index, query)) => self.scan(index, query)?,
-            None if self.touched => self.iter(),
             None => return self.values().try_for_each(visit),
         };
         scan.try_for_each(|row| visit(&row))

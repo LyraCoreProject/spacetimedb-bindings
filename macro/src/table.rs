@@ -1403,6 +1403,10 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
         let fields = desc.kind.columns().iter().map(|col| col.ident);
         quote!(#index => Key::tuple([#(Key::from(&row.#fields)),*]),)
     });
+    let changed_keys = indices.iter().enumerate().map(|(index, desc)| {
+        let fields = desc.kind.columns().iter().map(|col| col.ident);
+        quote!(u32::from(!(#((&&Field(&a.#fields)).same_field(&b.#fields))&&*)) << #index)
+    });
     let generated_fields = sequenced_columns.iter().map(|col| {
         let field = col.ident;
         let column = col.index;
@@ -1461,6 +1465,12 @@ pub(crate) fn table_impl(mut args: TableArgs, item: &syn::DeriveInput) -> syn::R
                     #(#keys)*
                     _ => panic!("unknown index {index} on {}", #table_name),
                 }
+            }
+
+            fn changed_keys(a: &#row_type, b: &#row_type) -> u32 {
+                use spacetimedb::native::live::{Field, SameField as _};
+                #[allow(clippy::identity_op)]
+                { 0 #(| #changed_keys)* }
             }
 
             fn copy_row(row: &#row_type) -> #row_type {

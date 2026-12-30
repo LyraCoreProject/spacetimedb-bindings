@@ -54,8 +54,9 @@ the next engine i128 little-endian for a live column. Gaps survive rollback.
    bookkeeping and success hooks. Prepare once. The live store names each table
    with net changes and their number. If the Host answers that something reads this
    table, the store then emits its (table, kind, BSATN row): net REMOVED and ADDED
-   rows, or each EVENT in insertion order. The Host copies, validates and stages
-   them for subscriptions and timers before commit.
+   rows, or each EVENT in insertion order. A row that the call deletes and inserts
+   again can come as REMOVED and ADDED with equal bytes. The Host copies, validates
+   and stages them for subscriptions and timers before commit.
 2. Hold the subscription lock across commit_tx_downgrade. This is the only commit.
    Immediately finish under the downgraded lock, dropping undo without allocation
    or fallible work. Deliver combined deltas and arm timers only after success.

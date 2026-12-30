@@ -75,35 +75,32 @@ fn read(row: RowRef<'_>) -> Row {
     decode(&row.to_bsatn_vec().unwrap()).unwrap()
 }
 
+/// The store has an order of its own.
+fn sorted<T: Ord>(rows: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut rows = Vec::from_iter(rows);
+    rows.sort_unstable();
+    rows
+}
+
+fn rows(rows: impl Iterator<Item = std::rc::Rc<Row>>) -> Vec<Row> {
+    sorted(rows.map(|row| (*row).clone()))
+}
+
 fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
-    let Ids {
-        table: rows,
-        events,
-        ..
-    } = ids;
     let live = Typed(store.table(0));
-    assert_eq!(tx.table_row_count(rows).unwrap(), live.0.count());
+    assert_eq!(tx.table_row_count(ids.table).unwrap(), live.0.count());
     assert_eq!(store.count(0).unwrap(), live.0.count());
-    let expected = tx.iter(rows).unwrap().map(read).collect::<Vec<_>>();
-    assert_eq!(
-        expected,
-        live.iter().map(|r| (*r).clone()).collect::<Vec<_>>()
-    );
+    let expected = sorted(tx.iter(ids.table).unwrap().map(read));
+    assert_eq!(expected, rows(live.iter()));
     let positions = expected
         .iter()
         .map(|r| (r.area, r.cell))
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(store.distinct(0, 2).unwrap(), positions.len() as u64);
-    // Observe the equal-key order after every write, rollback and commit.
     for area in 0..3u8 {
-        let expected = tx
-            .index_scan_point(ids.area, &[area])
-            .unwrap()
-            .2
-            .map(read)
-            .collect::<Vec<_>>();
+        let expected = tx.index_scan_point(ids.area, &[area]).unwrap().2.map(read);
         let actual = live.scan(3, Query::Point(Key::from(&area))).unwrap();
-        assert_eq!(expected, actual.map(|r| (*r).clone()).collect::<Vec<_>>());
+        assert_eq!(sorted(expected), rows(actual));
     }
     for row in expected {
         assert_eq!(*live.find(0, &Key::from(&row.guid)).unwrap().unwrap(), row);
@@ -112,9 +109,9 @@ fn verify(tx: &MutTxId, store: &Store, ids: Ids) {
             row
         );
     }
-    assert_eq!(tx.table_row_count(events).unwrap(), store.count(1).unwrap());
+    assert_eq!(tx.table_row_count(ids.events).unwrap(), store.count(1).unwrap());
     assert!(
-        tx.iter(events)
+        tx.iter(ids.events)
             .unwrap()
             .map(read)
             .eq(Typed(store.table(1)).iter().map(|r| (*r).clone()))
@@ -233,7 +230,11 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 .map(|(_, r, _)| read(r))
                 .map_err(error);
             let native = live.update(0, row, &mut explicit);
-            assert_eq!(engine.as_ref(), native.as_deref());
+            if native.as_ref() == Err(&Errno::NO_SUCH_ROW) {
+                assert!(engine.is_err());
+            } else {
+                assert_eq!(engine.as_ref(), native.as_deref());
+            }
         }
         7 => {
             let rel =
@@ -263,7 +264,7 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                 .map(read);
             let point = Key::tuple([Key::from(&row.area), Key::from(&row.cell)]);
             let native = live.scan(2, Query::Point(point)).unwrap();
-            assert!(engine.eq(native.map(|r| (*r).clone())));
+            assert_eq!(sorted(engine), rows(native));
         }
         12 | 13 => {
             let lo = match rng.draw(3) {
@@ -292,24 +293,30 @@ fn step(db: &Locking, tx: &mut MutTxId, ids: Ids, store: &mut Store, rng: &mut R
                     live.0.delete_scan(2, query).unwrap()
                 );
             }
-            let actual = snapshot.map(|r| (*r).clone()).collect::<Vec<_>>();
-            assert_eq!(expected, actual);
+            let actual = snapshot.collect::<Vec<_>>();
+            assert!(actual.is_sorted_by_key(|row| row.cell));
+            assert_eq!(sorted(expected), rows(actual.into_iter()));
         }
-        14 => assert_eq!(tx.clear_table(ids.table).unwrap(), store.clear(0).unwrap()),
+        14 => {
+            // The engine also counts the rows that this call deleted before.
+            tx.clear_table(ids.table).unwrap();
+            assert_eq!(store.count(0), store.clear(0));
+        }
         _ => unreachable!(),
     }
 }
 
+/// The rows by each index, and then without one.
 fn snapshot(store: &Store) -> Vec<Vec<Row>> {
     let table = Typed(store.table(0));
+    let by_index = |index| {
+        let range = Query::Range(Unbounded, Unbounded);
+        table.scan(index, range).unwrap()
+    };
     (0..=3)
-        .map(|index| {
-            table
-                .scan(index, Query::Range(Unbounded, Unbounded))
-                .unwrap()
-                .map(|r| (*r).clone())
-                .collect()
-        })
+        .map(by_index)
+        .chain([table.iter()])
+        .map(|rows| rows.map(|r| (*r).clone()).collect())
         .collect()
 }
 
@@ -361,6 +368,10 @@ fn main() {
     outcomes::sequence(&db, sequence);
     outcomes::snapshots();
     outcomes::trapping_watcher();
+    outcomes::new_primary_key();
+    outcomes::revisions();
+    outcomes::failed_call();
+    outcomes::places();
     outcomes::bounds();
     outcomes::bsatn_edits();
     let tx = begin(&db);
@@ -434,11 +445,21 @@ fn main() {
                         .iter()
                         .map(|r| r.to_bsatn_vec().unwrap())
                         .collect::<Vec<_>>();
-                    assert_eq!(expected, adds, "inserts at seed {seed}");
-                    assert_eq!(deleted, removes, "deletes at seed {seed}");
                     let kept = if id == 0 { store.count(0).unwrap() } else { 0 };
                     let counts = (kept, adds.len() as u64, removes.len() as u64);
                     assert_eq!(store.table(id).changed(), counts, "counts at seed {seed}");
+                    if id == 1 {
+                        assert_eq!(expected, adds, "events at seed {seed}");
+                        continue;
+                    }
+                    // A row that left its slot and came back into another one is no change.
+                    let again = adds.iter().filter(|row| removes.contains(row)).cloned();
+                    let again = again.collect::<Vec<_>>();
+                    for rows in [&mut adds, &mut removes] {
+                        rows.retain(|row| !again.contains(row));
+                    }
+                    assert_eq!(sorted(expected), sorted(adds), "inserts at seed {seed}");
+                    assert_eq!(sorted(deleted), sorted(removes), "deletes at seed {seed}");
                 }
                 store.finish();
             }

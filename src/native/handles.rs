@@ -1,18 +1,19 @@
 //! What the table handles ask of the live and the saved tables. The generic functions only add the
 //! type of the rows: one copy of the work serves every table.
 use super::held::{self, Answer, AnswerKey};
-use super::live::{AnyRow, Entries, Key, Query, typed, typed_ref};
+use super::live::{self, AnyRow, Key, Query, typed, typed_ref};
 use super::world::{Active, Bound, with};
 use super::{Row, Scan, abi};
 use crate::rt::registry::Registry;
 use crate::table::{IndexId, RowSource, Rows};
 use crate::{Errno, IterBuf, Serialize, Table, TableId};
+use smallvec::SmallVec;
 use std::any::Any;
 use std::rc::Rc;
 
 /// The rows of one scan, without their type.
 pub enum Found {
-    Live(Entries),
+    Live(live::Rows),
     Saved(std::vec::IntoIter<AnyRow>),
     Held(Answer, usize),
 }
@@ -265,7 +266,7 @@ fn all_rows(slot: usize) -> Found {
 }
 
 pub fn no_rows<T: Table>() -> Rows<T::Row> {
-    rows::<T>(Found::Live(Entries::new()))
+    rows::<T>(Found::Live(SmallVec::new().into_iter()))
 }
 
 pub type Bounds<'a> = Option<(u16, &'a [u8], &'a [u8])>;
@@ -329,13 +330,13 @@ fn remove_rows(slot: usize, n: usize, key: &[u8], range: Bounds<'_>) -> u64 {
         if bound.live {
             let query = index.query(scan).expect("invalid index key");
             let table = a.world.store.table(slot);
-            let rows = table.scan(n, query).unwrap();
-            if rows.len() == 0 {
+            let slots = table.slots(n, query).unwrap();
+            if slots.is_empty() {
                 let count = table.count();
                 note_empty(a, slot, count);
                 return 0;
             }
-            a.world.store.table_mut(slot).delete_found(&rows)
+            a.world.store.table_mut(slot).delete_slots(&slots)
         } else {
             let named = if names_rows(a, slot) {
                 saved(a, bound, scan)
