@@ -176,7 +176,9 @@ fn sql_reads_and_writes_the_facts_as_rows() {
 fn a_rule_and_sql_number_new_rows_from_one_sequence() {
     let world = World::open();
     world.call("add_two", 7);
-    assert_eq!(world.sql("volatile_dot", INSERT, &row(0, 9)), Ok(0));
+    // The Host takes the number of an SQL insert before it calls the rules.
+    let id = host::next_number() as u32;
+    assert_eq!(world.sql("volatile_dot", INSERT, &row(id, 9)), Ok(0));
     world.call("add_two", 8);
     assert_rows(&world, &[(1, 7), (2, 7), (3, 9), (4, 8), (5, 8)]);
 }

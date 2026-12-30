@@ -39,9 +39,14 @@ unsafe extern "C" fn count(_: abi::Handle, _: u32, count: *mut u64) -> abi::Stat
     abi::OK
 }
 
-unsafe extern "C" fn sequence(_: abi::Handle, _: u32, _: u16, next: *mut [u8; 16]) -> abi::Status {
+/// The next number of the one sequence of this Host.
+pub fn next_number() -> i128 {
     NUMBER.set(NUMBER.get() + 1);
-    unsafe { next.write(NUMBER.get().to_le_bytes()) };
+    NUMBER.get()
+}
+
+unsafe extern "C" fn sequence(_: abi::Handle, _: u32, _: u16, next: *mut [u8; 16]) -> abi::Status {
+    unsafe { next.write(next_number().to_le_bytes()) };
     abi::OK
 }
 
